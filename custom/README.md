@@ -2,7 +2,7 @@
 
 > 本目录是相对上游 `miracleEverywhere/dst-management-platform-api` 的**自有部分**，
 > 除本目录外不要假设有任何本地改动。仓库根目录的 `AGENTS.md` 是上游的开发规范，
-> 所有代码改动必须先读它。
+> 所有代码改动必须先读它。**Agent 请先读同目录的 [`AGENT.md`](AGENT.md)**（本地分支/同步纪律）。
 
 ## 分支与远端策略（保证后续上游更新可无痛同步）
 
