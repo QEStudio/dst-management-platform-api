@@ -15,6 +15,7 @@ package constant
 //	8000-8999  玩家模块
 //	9000-9999  云服务模块
 //	10000-10999 AI 诊断模块
+//	11000-11999 EasyTier 模块（组网接入）
 //
 // 模块内后两位表示类别：01-19 参数校验、21-39 权限、41-59 资源不存在、61-89 业务规则、91-99 数据库/服务端内部。
 
@@ -225,4 +226,16 @@ const (
 	CodeDiagnosisVerifyFail         = 10093
 	CodeDiagnosisDBError            = 10094
 	CodeDiagnosisInternalError      = 10095
+
+	// EasyTier 模块
+	CodeEasytierBadRequest     = 11001
+	CodeEasytierDeviceNotFound = 11041
+	CodeEasytierCoreNotFound   = 11061
+	CodeEasytierNotRunning     = 11062
+	CodeEasytierStartFail      = 11063
+	CodeEasytierStopFail       = 11064
+	CodeEasytierConfigInvalid  = 11065
+	CodeEasytierCliFail        = 11066
+	CodeEasytierApplyACLFail   = 11067
+	CodeEasytierDBError        = 11091
 )

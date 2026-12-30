@@ -13,6 +13,9 @@ var (
 	noHttpCompression bool
 	pprof             bool
 	updateGuardState  string
+	noEasytier        bool
+	easytierCore      string
+	easytierCli       string
 )
 
 func bindFlags() {
@@ -26,5 +29,8 @@ func bindFlags() {
 	flag.BoolVar(&pprof, "pprof", false, "是否开启pprof")
 	flag.StringVar(&consoleCmd, "console", "", "控制台命令, 如: -console help")
 	flag.StringVar(&updateGuardState, "update_guard", "", "内部使用: 自更新回滚守护的状态文件路径")
+	flag.BoolVar(&noEasytier, "no-easytier", false, "禁用 EasyTier 服务器集成（不随面板启动）")
+	flag.StringVar(&easytierCore, "easytier-core", "", "easytier-core 二进制路径, 不填则自动探测")
+	flag.StringVar(&easytierCli, "easytier-cli", "", "easytier-cli 二进制路径, 不填则自动探测")
 	flag.Parse()
 }

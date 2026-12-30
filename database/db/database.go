@@ -66,6 +66,8 @@ var AllTables = []any{
 	&models.CloudFavoriteMap{},
 	&models.DiagnosisRecord{},
 	&models.DiagnosisActionRecord{},
+	&models.EasytierSetting{},
+	&models.EasytierDevice{},
 }
 
 func AutoMigrate() {

@@ -34,6 +34,7 @@ var tables = map[string]*i18n.BaseI18n{
 	"player":    &i18n.Player.BaseI18n,
 	"cloud":     &i18n.Cloud.BaseI18n,
 	"diagnosis": &i18n.Diagnosis.BaseI18n,
+	"easytier":  &i18n.Easytier.BaseI18n,
 }
 
 var moduleNames = map[string]string{
