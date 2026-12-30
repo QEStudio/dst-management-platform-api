@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -449,6 +450,66 @@ func RenderConfig(c Config) (string, error) {
 
 	b.WriteString(aclSection(c, subnet, server32, admin))
 	return b.String(), nil
+}
+
+// RenderAdminJoinInfo 渲染管理员接入信息文件内容（写入数据目录 easytier/admin-join.txt）。
+// 管理员照此文件把 easytier-core 客户端接入本组网，即得到管理员设备身份：
+// 访问管理员网络组端口，经隧道访问 DMP 管理面板（mgmtPort）。文件含网络密钥，
+// 只能落在运行时目录（0600）。普通玩家走默认网络组，用各自的连接参数，不使用本文件。
+func RenderAdminJoinInfo(c Config) string {
+	admin := c.AdminDevice()
+	adminTCP, adminUDP := c.EffectiveAdminPorts()
+	var b strings.Builder
+	b.WriteString("# EasyTier 管理员接入信息（面板自动生成，请勿手工修改；含网络密钥，妥善保管，勿外传）\n")
+	fmt.Fprintf(&b, "# 生成时间: %s\n", time.Now().Format("2006-01-02 15:04:05"))
+	b.WriteString("# 用途：管理员设备接入后访问管理员网络组端口，并经隧道打开管理面板。普通玩家使用默认网络组的连接参数，不使用本文件。\n\n")
+
+	if admin != nil {
+		fmt.Fprintf(&b, "管理员设备: %s\n", admin.Name)
+		fmt.Fprintf(&b, "管理员设备虚拟IP: %s\n", admin.VirtualIP)
+	} else {
+		b.WriteString("管理员设备: 尚未登记（在管理面板登记第一台设备后，本文件会自动写入其接入信息）\n")
+		b.WriteString("管理员设备虚拟IP: -\n")
+	}
+	fmt.Fprintf(&b, "服务器虚拟IP: %s\n", c.VirtualIP)
+	if c.MgmtPort >= 1 && c.MgmtPort <= 65535 {
+		fmt.Fprintf(&b, "管理面板地址（先接入组网，再在浏览器打开）: http://%s:%d\n", c.VirtualIP, c.MgmtPort)
+	} else {
+		b.WriteString("管理面板地址（先接入组网，再在浏览器打开）: http://" + c.VirtualIP + ":<面板-bind端口>\n")
+	}
+	fmt.Fprintf(&b, "管理员网络组端口(TCP): %s\n", PortsString(adminTCP))
+	fmt.Fprintf(&b, "管理员网络组端口(UDP): %s\n", PortsString(adminUDP))
+	b.WriteString("\n# ---- 组网加入参数 ----\n")
+	fmt.Fprintf(&b, "网络名: %s\n", c.NetworkName)
+	fmt.Fprintf(&b, "网络密钥: %s\n", c.NetworkSecret)
+	peer := fmt.Sprintf("udp://<服务器公网IP或域名>:%d", c.ListenPort)
+	fmt.Fprintf(&b, "加入地址(peer): %s（把尖括号内替换为服务器公网 IP 或域名）\n", peer)
+
+	b.WriteString("\n# ---- 客户端配置（保存为 client.toml 后 easytier-core -c client.toml 即可）----\n")
+	b.WriteString("hostname = \"easytier-admin\"\n")
+	if admin != nil {
+		fmt.Fprintf(&b, "ipv4 = %s\n", strconv.Quote(admin.VirtualIP))
+	}
+	b.WriteString("listeners = []\n")
+	b.WriteString("[network_identity]\n")
+	fmt.Fprintf(&b, "network_name = %s\n", strconv.Quote(c.NetworkName))
+	fmt.Fprintf(&b, "network_secret = %s\n", strconv.Quote(c.NetworkSecret))
+	b.WriteString("[[peer]]\n")
+	fmt.Fprintf(&b, "uri = %s\n", strconv.Quote(peer))
+	b.WriteString("[flags]\n")
+	b.WriteString("no_tun = false\n")
+	b.WriteString("private_mode = true\n")
+	b.WriteString("disable_relay_data = true\n")
+	b.WriteString("disable_p2p = true\n")
+	b.WriteString("enable_ipv6 = false\n")
+	b.WriteString("bind_device = false\n")
+	b.WriteString("default_protocol = \"udp\"\n")
+	b.WriteString("# 说明：管理员端使用 TUN 接入才能直接打开上面的管理面板地址（建 TUN 通常需要管理员/root 权限）；服务器端是强制无 TUN，与客户端模式无关。\n")
+	if admin != nil {
+		b.WriteString("\n# ---- 命令行等价写法 ----\n")
+		fmt.Fprintf(&b, "easytier-core --ipv4 %s --network-name %s --network-secret %s --peer %s\n", admin.VirtualIP, c.NetworkName, c.NetworkSecret, peer)
+	}
+	return b.String()
 }
 
 // RenderACL 返回可直接喂 easytier-cli acl set 的 ACL 段（与 acl-apply.sh 的提取结果一致）。
