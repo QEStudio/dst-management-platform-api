@@ -7,10 +7,14 @@
 //   - flags 与根目录 server/easytier-server.toml 模板一致：不中继、
 //     私有模式、禁用 P2P 与各类打洞、禁用 UPnP/IPv6/出口节点；
 //   - ACL 三链默认 DROP，forward 链永远没有放行规则，客户端互访必被拦；
-//   - 内置防火墙：DMP 管理端口（-bind 端口）从通用放行端口中雕刻掉，
+//   - 内置防火墙：DMP 管理端口（-bind 端口）从两组放行端口中都雕刻掉，
 //     只允许第一个注册的设备（管理员设备）经隧道访问管理口，其余设备
-//     即使管理口在通用 TCP 列表里也摸不到；RPC 管理口（回环)
+//     即使管理口在放行 TCP 列表里也摸不到；RPC 管理口（回环)
 //     永远不进任何放行列表；
+//   - 网络组隔离：设备分默认网络组/管理员网络组，两组各有独立的
+//     放行端口，ACL 按登记设备的虚拟 IP /32 精确匹配，未登记节点
+//     不享有任何组端口；管理员设备恒属管理员网络组（但管理口资格
+//     与网络组是两回事：组成员只能拿组端口，只有管理员设备能进管理口）；
 //   - 被禁用的设备用最高优先级 DROP 规则（Any 协议）整机隔离。
 package easytier
 
@@ -32,8 +36,12 @@ const (
 	DefaultNetworkName = "easylan"
 	// DefaultTCPPorts 默认允许客户端访问的服务器 TCP 服务端口
 	DefaultTCPPorts = "22,80,443,8080"
-	// DefaultUDPPorts 默认允许客户端访问的服务器 UDP 服务端口
+	// DefaultUDPPorts 默认网络组默认允许访问的服务器 UDP 服务端口
 	DefaultUDPPorts = "53"
+	// DefaultAdminTCPPorts 管理员网络组默认 TCP 放行（初版与默认网络组一致，面板里可独立改）
+	DefaultAdminTCPPorts = DefaultTCPPorts
+	// DefaultAdminUDPPorts 管理员网络组默认 UDP 放行
+	DefaultAdminUDPPorts = DefaultUDPPorts
 	// DefaultRPCPortal 本地管理口，只允许回环地址
 	DefaultRPCPortal = "127.0.0.1:15888"
 	// NoTunPseudoIP 无 TUN 用户态代理栈的伪源地址（与 server/start.sh 的渲染适配一致）
@@ -43,7 +51,23 @@ const (
 	PriorityDisabledDrop = 3000
 	// PriorityMgmtAllow 管理员设备访问管理口的放行优先级，高于通用放行规则
 	PriorityMgmtAllow = 2000
+	// PriorityAdminGroupAllow 管理员网络组端口放行优先级，高于默认网络组
+	PriorityAdminGroupAllow = 1500
 )
+
+// 网络组常量（设备归组，决定其可访问的服务器端口集合）
+const (
+	GroupDefault = "default" // 默认网络组
+	GroupAdmin   = "admin"   // 管理员网络组
+)
+
+// NormalizeGroup 把任意输入归一化为合法网络组（空/未知一律按默认网络组）。
+func NormalizeGroup(g string) string {
+	if g == GroupAdmin {
+		return GroupAdmin
+	}
+	return GroupDefault
+}
 
 // DefaultListenPortFromEnv 返回接入监听端口的环境默认值：优先取面板启动环境里的
 // SERVER_PORT（容器部署常由平台注入、仅开放这一个端口号，TCP 供面板、UDP 供本组网，
@@ -65,20 +89,23 @@ var networkSecretRe = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 type Device struct {
 	Name      string
 	VirtualIP string
-	IsAdmin   bool // 第一个注册的设备，唯一可经隧道访问管理口的设备
+	IsAdmin   bool   // 第一个注册的设备，唯一可经隧道访问管理口的设备
+	Group     string // 所属网络组：GroupDefault / GroupAdmin（IsAdmin 时恒为管理员组）
 	Enabled   bool
 }
 
 // Settings 是落库的 EasyTier 服务器设置（不含密钥，密钥单独存放在运行时目录）。
 type Settings struct {
-	Enabled     bool
-	ListenPort  int
-	VirtualIP   string
-	NetworkName string
-	TCPPorts    []string // 已规范化的端口项："22" 或 "8000-9000"
-	UDPPorts    []string
-	CorePath    string // 可选：easytier-core 显式路径，空则自动探测
-	RpcPortal   string // 强制回环地址
+	Enabled       bool
+	ListenPort    int
+	VirtualIP     string
+	NetworkName   string
+	TCPPorts      []string // 默认网络组已规范化的端口项："22" 或 "8000-9000"
+	UDPPorts      []string
+	AdminTCPPorts []string // 管理员网络组端口项
+	AdminUDPPorts []string
+	CorePath      string // 可选：easytier-core 显式路径，空则自动探测
+	RpcPortal     string // 强制回环地址
 }
 
 // Config 是完整渲染输入：设置 + 密钥 + 管理口端口 + 设备列表。
@@ -255,26 +282,30 @@ func ValidateSettings(s Settings, mgmtPort int) error {
 	if rpcPort < 1 || rpcPort > 65535 {
 		return fmt.Errorf("RPC 管理端口不合法")
 	}
-	if len(s.TCPPorts) == 0 || len(s.UDPPorts) == 0 {
-		return fmt.Errorf("TCP/UDP 放行端口都不能为空（空列表在 ACL 中表示放行全部端口）")
+	portGroups := []struct {
+		label string
+		list  []string
+		udp   bool
+	}{
+		{"默认网络组 TCP", s.TCPPorts, false},
+		{"默认网络组 UDP", s.UDPPorts, true},
+		{"管理员网络组 TCP", s.AdminTCPPorts, false},
+		{"管理员网络组 UDP", s.AdminUDPPorts, true},
 	}
-	for _, p := range s.TCPPorts {
-		if err := validatePortItem(p); err != nil {
-			return err
+	for _, g := range portGroups {
+		if len(g.list) == 0 {
+			return fmt.Errorf("%s 放行端口不能为空（空列表在 ACL 中表示放行全部端口）", g.label)
 		}
-		if PortContains([]string{p}, rpcPort) {
-			return fmt.Errorf("RPC 管理端口 %d 不允许出现在放行列表里", rpcPort)
-		}
-	}
-	for _, p := range s.UDPPorts {
-		if err := validatePortItem(p); err != nil {
-			return err
-		}
-		if PortContains([]string{p}, rpcPort) {
-			return fmt.Errorf("RPC 管理端口 %d 不允许出现在放行列表里", rpcPort)
-		}
-		if PortContains([]string{p}, s.ListenPort) {
-			return fmt.Errorf("接入监听端口 %d 是隧道入口，不允许同时作为放行服务端口", s.ListenPort)
+		for _, p := range g.list {
+			if err := validatePortItem(p); err != nil {
+				return err
+			}
+			if PortContains([]string{p}, rpcPort) {
+				return fmt.Errorf("RPC 管理端口 %d 不允许出现在%s放行列表里", rpcPort, g.label)
+			}
+			if g.udp && PortContains([]string{p}, s.ListenPort) {
+				return fmt.Errorf("接入监听端口 %d 是隧道入口，不允许同时作为%s放行服务端口", s.ListenPort, g.label)
+			}
 		}
 	}
 	// 管理口与 RPC 同端口时无法区分（DMP -bind 撞上 RPC 端口），渲染层不会生成管理放行规则。
@@ -290,17 +321,50 @@ func ValidateSecret(secret string) error {
 	return nil
 }
 
-// EffectivePorts 返回雕刻后的通用放行端口：管理口（DMP -bind 端口）
-// 从通用列表中去掉，只留给管理员设备规则。管理口与 RPC 同端口时也雕刻
+// carveMgmt 从一组放行端口中雕刻掉管理口（DMP -bind 端口）：管理口在任何
+// 网络组都只能走管理员设备的专属规则。管理口与 RPC 同端口时也雕刻
 // （双保险：普通设备既进不了管理口，也找不到 RPC）。
-func (c Config) EffectivePorts() (tcpPorts, udpPorts []string) {
-	tcpPorts, udpPorts = c.TCPPorts, c.UDPPorts
+func (c Config) carveMgmt(ports []string) []string {
 	if c.MgmtPort < 1 || c.MgmtPort > 65535 {
-		return tcpPorts, udpPorts
+		return ports
 	}
-	tcpPorts = RemovePort(tcpPorts, c.MgmtPort)
-	udpPorts = RemovePort(udpPorts, c.MgmtPort)
-	return tcpPorts, udpPorts
+	return RemovePort(ports, c.MgmtPort)
+}
+
+// EffectivePorts 返回雕刻后的默认网络组放行端口（旧称通用放行，保留供现有调用方）。
+func (c Config) EffectivePorts() (tcpPorts, udpPorts []string) {
+	return c.carveMgmt(c.TCPPorts), c.carveMgmt(c.UDPPorts)
+}
+
+// EffectiveAdminPorts 返回雕刻后的管理员网络组放行端口。管理员组未配置时
+// 返回空列表（调用方 buildConfig 已按默认组兜底，这里不做隐式放行）。
+func (c Config) EffectiveAdminPorts() (tcpPorts, udpPorts []string) {
+	return c.carveMgmt(c.AdminTCPPorts), c.carveMgmt(c.AdminUDPPorts)
+}
+
+// EffectiveUDPPorts 返回两组雕刻后 UDP 端口的并集（server.toml 的
+// udp_whitelist 与 CLI 的 whitelist set-udp 都作用于整个代理，只能用并集）。
+func (c Config) EffectiveUDPPorts() []string {
+	_, defUDP := c.EffectivePorts()
+	_, adminUDP := c.EffectiveAdminPorts()
+	seen := map[string]bool{}
+	out := []string{}
+	for _, p := range append(append([]string{}, defUDP...), adminUDP...) {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// EffectiveGroupOf 返回一台设备实际所属的网络组：管理员设备恒属管理员网络组，
+// 其余按登记组别（未知/空值按默认网络组）。
+func EffectiveGroupOf(d Device) string {
+	if d.IsAdmin {
+		return GroupAdmin
+	}
+	return NormalizeGroup(d.Group)
 }
 
 // AdminDevice 返回管理员设备（第一个注册的设备），没有时返回 nil。
@@ -337,7 +401,8 @@ func cidr32(ip string) string { return ip + "/32" }
 // RenderConfig 按强制模板渲染完整服务器配置。
 // 与 server/start.sh 的差异仅在：no_tun 恒 true（并烘焙其无 TUN 渲染适配：
 // 出站回复规则去掉 source_ports、源地址补用户态代理伪地址），以及内置防火墙
-// 的两类附加规则（管理口仅管理员设备、禁用设备整机 DROP）。
+// 与网络组隔离的附加规则（管理口仅管理员设备、双组端口按设备 /32 隔离、
+// 禁用设备整机 DROP）。
 func RenderConfig(c Config) (string, error) {
 	subnet, err := SubnetOf(c.VirtualIP)
 	if err != nil {
@@ -346,7 +411,6 @@ func RenderConfig(c Config) (string, error) {
 	if err := ValidateSecret(c.NetworkSecret); err != nil {
 		return "", err
 	}
-	tcpPorts, udpPorts := c.EffectivePorts()
 	server32 := cidr32(c.VirtualIP)
 	admin := c.AdminDevice()
 	var b strings.Builder
@@ -355,12 +419,12 @@ func RenderConfig(c Config) (string, error) {
 	b.WriteString("# 本文件由 DMP 启动时从设置渲染生成，不要手工编辑：改设置请在管理面板里改。\n")
 	b.WriteString("# 拓扑：仅 client -> server，不能 client -> client，不做任何转发。\n")
 	b.WriteString("# 强制项：no_tun=true、回环 RPC 管理口、Forward 链无放行规则，\n")
-	b.WriteString("# 管理口只对第一个注册的设备（管理员设备）放行，禁用设备被整机 DROP。\n")
+	b.WriteString("# 管理口只对第一个注册的设备（管理员设备）放行；默认/管理员两组端口按设备隔离；禁用设备被整机 DROP。\n")
 	b.WriteString("hostname = \"easytier-server\"\n")
 	b.WriteString("instance_name = \"easytier-server\"\n")
 	fmt.Fprintf(&b, "ipv4 = %s\n", strconv.Quote(c.VirtualIP))
 	fmt.Fprintf(&b, "listeners = [\"udp://0.0.0.0:%d\"]\n", c.ListenPort)
-	fmt.Fprintf(&b, "udp_whitelist = [%s]\n", tomlPorts(udpPorts))
+	fmt.Fprintf(&b, "udp_whitelist = [%s]\n", tomlPorts(c.EffectiveUDPPorts()))
 	b.WriteString("\n[network_identity]\n")
 	fmt.Fprintf(&b, "network_name = %s\n", strconv.Quote(c.NetworkName))
 	fmt.Fprintf(&b, "network_secret = %s\n", strconv.Quote(c.NetworkSecret))
@@ -383,7 +447,7 @@ func RenderConfig(c Config) (string, error) {
 	b.WriteString("enable_ipv6 = false\n")
 	b.WriteString("default_protocol = \"udp\"\n")
 
-	b.WriteString(aclSection(c, subnet, tcpPorts, udpPorts, server32, admin))
+	b.WriteString(aclSection(c, subnet, server32, admin))
 	return b.String(), nil
 }
 
@@ -400,14 +464,53 @@ func RenderACL(c Config) (string, error) {
 	return full[idx:], nil
 }
 
-func aclSection(c Config, subnet string, tcpPorts, udpPorts []string, server32 string, admin *Device) string {
+// enabledGroupDevices 返回某网络组里已启用的登记设备（管理员设备按其归属计入管理员组）。
+func enabledGroupDevices(devices []Device, group string) []Device {
+	out := []Device{}
+	for _, d := range devices {
+		if d.Enabled && EffectiveGroupOf(d) == group {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// enabledDevices 返回全部已启用登记设备。
+func enabledDevices(devices []Device) []Device {
+	out := []Device{}
+	for _, d := range devices {
+		if d.Enabled {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// ipList 把设备虚拟 IP 列表渲染成 TOML 的带引号 CIDR 列表文本（无设备返回空串）。
+func ipList(devices []Device) string {
+	parts := make([]string, 0, len(devices))
+	for _, d := range devices {
+		parts = append(parts, strconv.Quote(cidr32(d.VirtualIP)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func aclSection(c Config, subnet string, server32 string, admin *Device) string {
 	var b strings.Builder
+	// subnet 参数保留（调用方按服务器虚拟 IP 推导），组隔离后不再用网段做源地址。
+	_ = subnet
 	disabled := []Device{}
 	for _, d := range c.Devices {
 		if !d.Enabled {
 			disabled = append(disabled, d)
 		}
 	}
+	defTCP, defUDP := c.EffectivePorts()
+	adminTCP, adminUDP := c.EffectiveAdminPorts()
+	defDevices := enabledGroupDevices(c.Devices, GroupDefault)
+	adminDevices := enabledGroupDevices(c.Devices, GroupAdmin)
+	allEnabled := enabledDevices(c.Devices)
+	defIPs, adminIPs, allIPs := ipList(defDevices), ipList(adminDevices), ipList(allEnabled)
 
 	// ---- Inbound ----
 	b.WriteString("\n# ---- ACL ----\n")
@@ -430,7 +533,7 @@ action = 2
 `, sanitizeRuleName(d.VirtualIP), PriorityDisabledDrop, strconv.Quote(cidr32(d.VirtualIP)), strconv.Quote(server32))
 	}
 
-	// 管理员设备 -> 管理口（TCP，仅此一台设备）
+	// 管理员设备 -> 管理口（TCP，仅此一台设备；管理员网络组成员不因此获得管理口访问）
 	if c.HasMgmtRule() && admin != nil {
 		fmt.Fprintf(&b, `
 [[acl.acl_v1.chains.rules]]
@@ -446,29 +549,73 @@ stateful = true
 `, PriorityMgmtAllow, strconv.Quote(strconv.Itoa(c.MgmtPort)), strconv.Quote(cidr32(admin.VirtualIP)), strconv.Quote(server32))
 	}
 
-	fmt.Fprintf(&b, `
+	// 管理员网络组 -> 管理员组端口（源地址只含该组已启用登记设备的 /32）
+	if len(adminDevices) > 0 {
+		if len(adminTCP) > 0 {
+			fmt.Fprintf(&b, `
 [[acl.acl_v1.chains.rules]]
-name = "allow-client-to-server-tcp"
-priority = 1000
-enabled = %t
+name = "allow-admin-group-to-server-tcp"
+priority = %d
+enabled = true
 protocol = 1
 ports = [%s]
 source_ips = [%s]
 destination_ips = [%s]
 action = 1
 stateful = true
-
+`, PriorityAdminGroupAllow, tomlPorts(adminTCP), adminIPs, strconv.Quote(server32))
+		}
+		if len(adminUDP) > 0 {
+			fmt.Fprintf(&b, `
 [[acl.acl_v1.chains.rules]]
-name = "allow-client-to-server-udp"
-priority = 999
-enabled = %t
+name = "allow-admin-group-to-server-udp"
+priority = %d
+enabled = true
 protocol = 2
 ports = [%s]
 source_ips = [%s]
 destination_ips = [%s]
 action = 1
 stateful = true
+`, PriorityAdminGroupAllow-1, tomlPorts(adminUDP), adminIPs, strconv.Quote(server32))
+		}
+	}
 
+	// 默认网络组 -> 默认组端口（源地址只含该组已启用登记设备的 /32；未登记节点无组可用，默认 DROP）
+	if len(defDevices) > 0 {
+		if len(defTCP) > 0 {
+			fmt.Fprintf(&b, `
+[[acl.acl_v1.chains.rules]]
+name = "allow-default-group-to-server-tcp"
+priority = 1000
+enabled = true
+protocol = 1
+ports = [%s]
+source_ips = [%s]
+destination_ips = [%s]
+action = 1
+stateful = true
+`, tomlPorts(defTCP), defIPs, strconv.Quote(server32))
+		}
+		if len(defUDP) > 0 {
+			fmt.Fprintf(&b, `
+[[acl.acl_v1.chains.rules]]
+name = "allow-default-group-to-server-udp"
+priority = 999
+enabled = true
+protocol = 2
+ports = [%s]
+source_ips = [%s]
+destination_ips = [%s]
+action = 1
+stateful = true
+`, tomlPorts(defUDP), defIPs, strconv.Quote(server32))
+		}
+	}
+
+	// ping 服务器：仅已启用登记设备（两组共用）
+	if len(allEnabled) > 0 {
+		fmt.Fprintf(&b, `
 [[acl.acl_v1.chains.rules]]
 name = "allow-client-ping-server"
 priority = 998
@@ -477,9 +624,8 @@ protocol = 3
 source_ips = [%s]
 destination_ips = [%s]
 action = 1
-`, len(tcpPorts) > 0, tomlPorts(tcpPorts), strconv.Quote(subnet), strconv.Quote(server32),
-		len(udpPorts) > 0, tomlPorts(udpPorts), strconv.Quote(subnet), strconv.Quote(server32),
-		strconv.Quote(subnet), strconv.Quote(server32))
+`, allIPs, strconv.Quote(server32))
+	}
 
 	// ---- Outbound ----
 	b.WriteString(`
@@ -516,25 +662,61 @@ destination_ips = [%s]
 action = 1
 `, PriorityMgmtAllow, replySrc, strconv.Quote(cidr32(admin.VirtualIP)))
 	}
-	fmt.Fprintf(&b, `
+	// 回复规则与入站组一一对应：管理员组优先，其次默认组，最后 ping。
+	if len(adminDevices) > 0 {
+		if len(adminTCP) > 0 {
+			fmt.Fprintf(&b, `
 [[acl.acl_v1.chains.rules]]
-name = "allow-server-tcp-reply"
-priority = 1001
-enabled = %t
+name = "allow-admin-group-tcp-reply"
+priority = %d
+enabled = true
 protocol = 1
 source_ips = [%s]
 destination_ips = [%s]
 action = 1
-
+`, PriorityAdminGroupAllow+1, replySrc, adminIPs)
+		}
+		if len(adminUDP) > 0 {
+			fmt.Fprintf(&b, `
 [[acl.acl_v1.chains.rules]]
-name = "allow-server-udp-reply"
-priority = 1000
-enabled = %t
+name = "allow-admin-group-udp-reply"
+priority = %d
+enabled = true
 protocol = 2
 source_ips = [%s]
 destination_ips = [%s]
 action = 1
-
+`, PriorityAdminGroupAllow, replySrc, adminIPs)
+		}
+	}
+	if len(defDevices) > 0 {
+		if len(defTCP) > 0 {
+			fmt.Fprintf(&b, `
+[[acl.acl_v1.chains.rules]]
+name = "allow-default-group-tcp-reply"
+priority = 1001
+enabled = true
+protocol = 1
+source_ips = [%s]
+destination_ips = [%s]
+action = 1
+`, replySrc, defIPs)
+		}
+		if len(defUDP) > 0 {
+			fmt.Fprintf(&b, `
+[[acl.acl_v1.chains.rules]]
+name = "allow-default-group-udp-reply"
+priority = 1000
+enabled = true
+protocol = 2
+source_ips = [%s]
+destination_ips = [%s]
+action = 1
+`, replySrc, defIPs)
+		}
+	}
+	if len(allEnabled) > 0 {
+		fmt.Fprintf(&b, `
 [[acl.acl_v1.chains.rules]]
 name = "allow-server-ping-reply"
 priority = 1000
@@ -543,9 +725,8 @@ protocol = 3
 source_ips = [%s]
 destination_ips = [%s]
 action = 1
-`, len(tcpPorts) > 0, replySrc, strconv.Quote(subnet),
-		len(udpPorts) > 0, replySrc, strconv.Quote(subnet),
-		replySrc, strconv.Quote(subnet))
+`, replySrc, allIPs)
+	}
 
 	// ---- Forward：永远默认 DROP 且无任何规则 ----
 	b.WriteString(`

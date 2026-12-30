@@ -12,6 +12,8 @@ import (
 )
 
 // SettingsRequest 设置更新入参（字符串端口列表，沿用 server/start.sh 的 ET_TCP_PORTS 形式）。
+// TCPPorts/UDPPorts 是默认网络组的放行端口，AdminTCPPorts/AdminUDPPorts 是管理员网络组的；
+// 管理员组留空按默认组兜底（兼容旧版前端）。
 // NetworkSecret 非空才改（只写不回读）：改网络密码会让已接入客户端失效，须同步更新客户端。
 type SettingsRequest struct {
 	Enabled       bool   `json:"enabled"`
@@ -19,8 +21,10 @@ type SettingsRequest struct {
 	VirtualIP     string `json:"virtualIP"`
 	NetworkName   string `json:"networkName"`
 	NetworkSecret string `json:"networkSecret"`
-	TCPPorts      string `json:"tcpPorts"`
-	UDPPorts      string `json:"udpPorts"`
+	TCPPorts      string `json:"tcpPorts"`      // 默认网络组 TCP
+	UDPPorts      string `json:"udpPorts"`      // 默认网络组 UDP
+	AdminTCPPorts string `json:"adminTcpPorts"` // 管理员网络组 TCP
+	AdminUDPPorts string `json:"adminUdpPorts"` // 管理员网络组 UDP
 	CorePath      string `json:"corePath"`
 	RpcPortal     string `json:"rpcPortal"`
 }
@@ -28,17 +32,19 @@ type SettingsRequest struct {
 // SettingsView 设置展示模型：落库字段 + 渲染后的有效值（雕刻后端口、无 TUN 强制说明、二进制探测结果）
 type SettingsView struct {
 	models.EasytierSetting
-	VirtualSubnet        string `json:"virtualSubnet"`
-	NoTun                bool   `json:"noTun"` // 恒为 true，前端只能展示不能改
-	MgmtPort             int    `json:"mgmtPort"`
-	EffectiveTCPPorts    string `json:"effectiveTcpPorts"` // 管理口已从通用放行中雕刻后的列表
-	EffectiveUDPPorts    string `json:"effectiveUdpPorts"`
-	CorePathResolved     string `json:"corePathResolved"`
-	CliPathResolved      string `json:"cliPathResolved"`
-	CoreFound            bool   `json:"coreFound"`
-	HasSecret            bool   `json:"hasSecret"`
-	RuntimeDir           string `json:"runtimeDir"`
-	ListenPortEnvDefault int    `json:"listenPortEnvDefault"` // 环境 SERVER_PORT 派生的初值（面板里存过的 listenPort 优先于它）
+	VirtualSubnet          string `json:"virtualSubnet"`
+	NoTun                  bool   `json:"noTun"` // 恒为 true，前端只能展示不能改
+	MgmtPort               int    `json:"mgmtPort"`
+	EffectiveTCPPorts      string `json:"effectiveTcpPorts"` // 默认网络组：管理口已雕刻后的列表
+	EffectiveUDPPorts      string `json:"effectiveUdpPorts"`
+	EffectiveAdminTCPPorts string `json:"effectiveAdminTcpPorts"` // 管理员网络组：管理口已雕刻后的列表
+	EffectiveAdminUDPPorts string `json:"effectiveAdminUdpPorts"`
+	CorePathResolved       string `json:"corePathResolved"`
+	CliPathResolved        string `json:"cliPathResolved"`
+	CoreFound              bool   `json:"coreFound"`
+	HasSecret              bool   `json:"hasSecret"`
+	RuntimeDir             string `json:"runtimeDir"`
+	ListenPortEnvDefault   int    `json:"listenPortEnvDefault"` // 环境 SERVER_PORT 派生的初值（面板里存过的 listenPort 优先于它）
 }
 
 func (s *Service) toView(setting *models.EasytierSetting) SettingsView {
@@ -48,10 +54,17 @@ func (s *Service) toView(setting *models.EasytierSetting) SettingsView {
 	}
 	if tcpPorts, err := easytier.ParsePorts(setting.TCPPorts); err == nil {
 		if udpPorts, err := easytier.ParsePorts(setting.UDPPorts); err == nil {
-			cfg := easytier.Config{Settings: easytier.Settings{TCPPorts: tcpPorts, UDPPorts: udpPorts}, MgmtPort: s.mgmtPort}
-			effTCP, effUDP := cfg.EffectivePorts()
-			view.EffectiveTCPPorts = easytier.PortsString(effTCP)
-			view.EffectiveUDPPorts = easytier.PortsString(effUDP)
+			adminTCP, aErr := easytier.ParsePorts(firstNonEmpty(setting.AdminTCPPorts, setting.TCPPorts))
+			adminUDP, aErr2 := easytier.ParsePorts(firstNonEmpty(setting.AdminUDPPorts, setting.UDPPorts))
+			if aErr == nil && aErr2 == nil {
+				cfg := easytier.Config{Settings: easytier.Settings{TCPPorts: tcpPorts, UDPPorts: udpPorts, AdminTCPPorts: adminTCP, AdminUDPPorts: adminUDP}, MgmtPort: s.mgmtPort}
+				effTCP, effUDP := cfg.EffectivePorts()
+				view.EffectiveTCPPorts = easytier.PortsString(effTCP)
+				view.EffectiveUDPPorts = easytier.PortsString(effUDP)
+				effAdminTCP, effAdminUDP := cfg.EffectiveAdminPorts()
+				view.EffectiveAdminTCPPorts = easytier.PortsString(effAdminTCP)
+				view.EffectiveAdminUDPPorts = easytier.PortsString(effAdminUDP)
+			}
 		}
 	}
 	if core, cli, err := s.mgr.ResolveBinaries(setting.CorePath); err == nil {
@@ -89,6 +102,14 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 	if err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
+	adminTCPPorts, err := easytier.ParsePorts(firstNonEmpty(req.AdminTCPPorts, req.TCPPorts))
+	if err != nil {
+		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+	}
+	adminUDPPorts, err := easytier.ParsePorts(firstNonEmpty(req.AdminUDPPorts, req.UDPPorts))
+	if err != nil {
+		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+	}
 	rpcPortal := strings.TrimSpace(req.RpcPortal)
 	if rpcPortal == "" {
 		rpcPortal = easytier.DefaultRPCPortal
@@ -100,18 +121,22 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 	newSetting.NetworkName = strings.TrimSpace(req.NetworkName)
 	newSetting.TCPPorts = easytier.PortsString(tcpPorts)
 	newSetting.UDPPorts = easytier.PortsString(udpPorts)
+	newSetting.AdminTCPPorts = easytier.PortsString(adminTCPPorts)
+	newSetting.AdminUDPPorts = easytier.PortsString(adminUDPPorts)
 	newSetting.CorePath = strings.TrimSpace(req.CorePath)
 	newSetting.RpcPortal = rpcPortal
 
 	etSettings := easytier.Settings{
-		Enabled:     newSetting.Enabled,
-		ListenPort:  newSetting.ListenPort,
-		VirtualIP:   newSetting.VirtualIP,
-		NetworkName: newSetting.NetworkName,
-		TCPPorts:    tcpPorts,
-		UDPPorts:    udpPorts,
-		CorePath:    newSetting.CorePath,
-		RpcPortal:   newSetting.RpcPortal,
+		Enabled:       newSetting.Enabled,
+		ListenPort:    newSetting.ListenPort,
+		VirtualIP:     newSetting.VirtualIP,
+		NetworkName:   newSetting.NetworkName,
+		TCPPorts:      tcpPorts,
+		UDPPorts:      udpPorts,
+		AdminTCPPorts: adminTCPPorts,
+		AdminUDPPorts: adminUDPPorts,
+		CorePath:      newSetting.CorePath,
+		RpcPortal:     newSetting.RpcPortal,
 	}
 	if err := easytier.ValidateSettings(etSettings, s.mgmtPort); err != nil {
 		logger.Logger.Infof("EasyTier 设置参数错误, api: %s, err: %v", actor.Path, err)

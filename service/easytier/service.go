@@ -84,27 +84,40 @@ func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config,
 	if err != nil {
 		return easytier.Config{}, fmt.Errorf("UDP 放行端口不合法: %w", err)
 	}
+	// 管理员网络组端口：存量库新列为空时按默认网络组兜底（不做数据迁移）
+	adminTCPPorts, err := easytier.ParsePorts(firstNonEmpty(setting.AdminTCPPorts, setting.TCPPorts))
+	if err != nil {
+		return easytier.Config{}, fmt.Errorf("管理员网络组 TCP 放行端口不合法: %w", err)
+	}
+	adminUDPPorts, err := easytier.ParsePorts(firstNonEmpty(setting.AdminUDPPorts, setting.UDPPorts))
+	if err != nil {
+		return easytier.Config{}, fmt.Errorf("管理员网络组 UDP 放行端口不合法: %w", err)
+	}
 	devices, err := s.deviceDao.List()
 	if err != nil {
 		return easytier.Config{}, fmt.Errorf("读取接入设备失败: %w", err)
 	}
 	cfg := easytier.Config{
 		Settings: easytier.Settings{
-			Enabled:     setting.Enabled,
-			ListenPort:  setting.ListenPort,
-			VirtualIP:   setting.VirtualIP,
-			NetworkName: setting.NetworkName,
-			TCPPorts:    tcpPorts,
-			UDPPorts:    udpPorts,
-			CorePath:    setting.CorePath,
-			RpcPortal:   setting.RpcPortal,
+			Enabled:       setting.Enabled,
+			ListenPort:    setting.ListenPort,
+			VirtualIP:     setting.VirtualIP,
+			NetworkName:   setting.NetworkName,
+			TCPPorts:      tcpPorts,
+			UDPPorts:      udpPorts,
+			AdminTCPPorts: adminTCPPorts,
+			AdminUDPPorts: adminUDPPorts,
+			CorePath:      setting.CorePath,
+			RpcPortal:     setting.RpcPortal,
 		},
 		NetworkSecret: secret,
 		MgmtPort:      s.mgmtPort,
 	}
 	for _, d := range devices {
 		cfg.Devices = append(cfg.Devices, easytier.Device{
-			Name: d.Name, VirtualIP: d.VirtualIP, IsAdmin: d.IsAdmin, Enabled: d.Enabled,
+			Name: d.Name, VirtualIP: d.VirtualIP, IsAdmin: d.IsAdmin,
+			Group:   easytier.EffectiveGroupOf(easytier.Device{IsAdmin: d.IsAdmin, Group: d.Group}),
+			Enabled: d.Enabled,
 		})
 	}
 	return cfg, nil
@@ -130,7 +143,7 @@ func (s *Service) applyACL() service.Result {
 		logger.Logger.Errorf("写入 ACL 文件失败, err: %v", err)
 		return service.FailF(constant.CodeEasytierApplyACLFail, err.Error())
 	}
-	_, effUDP := cfg.EffectivePorts()
+	effUDP := cfg.EffectiveUDPPorts()
 	cli, err := s.mgr.Cli()
 	if err != nil {
 		logger.Logger.Errorf("定位 easytier-cli 失败, err: %v", err)
@@ -151,6 +164,16 @@ func (s *Service) applyACLIfRunning() service.Result {
 		return service.Success(nil)
 	}
 	return s.applyACL()
+}
+
+// firstNonEmpty 返回第一个非空（去空白后）字符串，全空返回空串。
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // classifyStartErr 把 Manager.Start 的错误归类到错误码。
