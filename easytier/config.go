@@ -582,6 +582,23 @@ func RenderConfig(c Config) (string, error) {
 	return b.String(), nil
 }
 
+// RenderClientToml 渲染一台接入设备的客户端配置（订阅链接下发与面板下载共用同一模板）：
+// 玩家保存为 client.toml 后以管理员权限运行 easytier-core -c client.toml 即可入网。
+// bind_device=false 必备：客户端 TUN 起来后按 TUN 网卡绑定拨号会够不着 Hub（实测）。
+func RenderClientToml(hostname, ipv4WithPrefix, networkName, networkSecret, peerURI string) string {
+	var b strings.Builder
+	b.WriteString("# DMP 面板生成：easytier-core -c client.toml 即可入网（需管理员权限开启 TUN）\n")
+	fmt.Fprintf(&b, "hostname = %s\n", strconv.Quote(hostname))
+	fmt.Fprintf(&b, "ipv4 = %s\n", strconv.Quote(ipv4WithPrefix))
+	b.WriteString("\n[network_identity]\n")
+	fmt.Fprintf(&b, "network_name = %s\n", strconv.Quote(networkName))
+	fmt.Fprintf(&b, "network_secret = %s\n", strconv.Quote(networkSecret))
+	b.WriteString("\n[[peer]]\n")
+	fmt.Fprintf(&b, "uri = %s\n", strconv.Quote(peerURI))
+	b.WriteString("\n[flags]\nbind_device = false\n")
+	return b.String()
+}
+
 // RenderAdminJoinInfo 渲染管理员接入信息文件内容（写入数据目录 easytier/admin-join.txt）。
 // 管理员照此文件把 easytier-core 客户端接入本组网，即得到管理员设备身份：
 // 访问管理员网络组端口，经隧道访问 DMP 管理面板（mgmtPort）。文件含网络密钥，

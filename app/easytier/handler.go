@@ -3,7 +3,9 @@ package easytier
 import (
 	"dst-management-platform-api/middleware"
 	easytiersvc "dst-management-platform-api/service/easytier"
+	"net"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -72,6 +74,34 @@ func (h *Handler) aclStatsGet(c *gin.Context) {
 
 func (h *Handler) aclApplyPost(c *gin.Context) {
 	message.Respond(c, h.svc.ApplyACL(middleware.Actor(c)))
+}
+
+func (h *Handler) subscribeLinkPost(c *gin.Context) {
+	var req easytiersvc.SubscribeRequest
+	_ = c.ShouldBindJSON(&req)
+	message.Respond(c, h.svc.SubscribeLink(req))
+}
+
+// subscribeGet 公开订阅下发（无登录，token 即凭证）：返回该设备的 client.toml。
+// 拨入主机优先取 ?peer=，未传时用请求 Host 的主机名（玩家点链接时看到的正是面板地址）。
+func (h *Handler) subscribeGet(c *gin.Context) {
+	peer := strings.TrimSpace(c.Query("peer"))
+	if peer == "" {
+		peer = c.Request.Host
+		if host, _, err := net.SplitHostPort(peer); err == nil {
+			peer = host
+		}
+	}
+	if strings.Contains(peer, ":") && !strings.HasPrefix(peer, "[") {
+		peer = "[" + peer + "]" // IPv6 字面量进 URI 需中括号
+	}
+	toml, status := h.svc.SubscribeConfig(c.Param("token"), peer)
+	if status != 200 {
+		c.String(status, "订阅链接无效或已失效")
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="client.toml"`)
+	c.Data(200, "text/plain; charset=utf-8", []byte(toml))
 }
 
 func (h *Handler) clientConfigGet(c *gin.Context) {
