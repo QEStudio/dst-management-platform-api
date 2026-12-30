@@ -17,8 +17,7 @@
 同步上游一句话：
 
 ```bash
-./custom/sync-upstream.sh            # fetch → 快进 master → rebase custom（自动留备份分支）
-./custom/sync-upstream.sh --mode=merge --check   # 已推送 fork 时用 merge 模式并跑检查
+./custom/sync-upstream.sh --check   # fetch → 快进 master → 同步 custom（auto：已推送分支自动 merge，自动留备份分支）
 ./custom/status.sh                   # 先体检：落后几个提交、我们改了哪些上游文件
 ```
 

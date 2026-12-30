@@ -3,21 +3,22 @@
 #
 # 策略：master 永远是上游的原样镜像（只快进，不加任何本仓库提交）；
 # custom 在 master 之上，只装我们自己的提交。同步 = master 快进到
-# upstream/master，然后把 custom 的提交 rebase（默认）或 merge 上去。
+# upstream/master，然后把 custom 的提交 rebase 或 merge 上去。
 #
 # 用法：
-#   ./custom/sync-upstream.sh              fetch + 快进 master + rebase custom
-#   ./custom/sync-upstream.sh --mode=merge 已推送到 fork 的分支用 merge，避免改写历史
+#   ./custom/sync-upstream.sh              fetch + 快进 master + 同步 custom（auto：未推送用 rebase，已跟踪远端用 merge）
+#   ./custom/sync-upstream.sh --mode=merge 强制 merge（不改写已推送历史）
+#   ./custom/sync-upstream.sh --mode=rebase 强制 rebase（仅未推送的分支）
 #   ./custom/sync-upstream.sh --check      同步前/后跑 make check（codes-verify+gofmt+vet）
 #   ./custom/sync-upstream.sh --push       同步后推到 origin（须已配置自己的 fork 远端）
 #   ./custom/sync-upstream.sh --dry-run    只 fetch 并报告落后/领先，不改任何分支
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-MODE=rebase CHECK=0 PUSH=0 DRY=0
+MODE=auto CHECK=0 PUSH=0 DRY=0
 for arg in "$@"; do
   case "$arg" in
-    --mode=rebase|--mode=merge) MODE="${arg#--mode=}" ;;
+    --mode=auto|--mode=rebase|--mode=merge) MODE="${arg#--mode=}" ;;
     --check) CHECK=1 ;;
     --push) PUSH=1 ;;
     --dry-run) DRY=1 ;;
@@ -45,6 +46,15 @@ fi
 echo "==> 快进 master 到 upstream/master（master 不放任何自有提交）"
 git switch master
 git merge --ff-only upstream/master
+
+if [ "$MODE" = auto ]; then
+  if git rev-parse --abbrev-ref --symbolic-full-name custom@{upstream} >/dev/null 2>&1; then
+    MODE=merge
+    echo "custom 已有远端跟踪分支，使用 merge 模式避免改写已推送历史"
+  else
+    MODE=rebase
+  fi
+fi
 
 echo "==> 把 custom 同步到新 master（$MODE）＋ 自动备份分支"
 BACKUP="custom-backup-$(date +%Y%m%d-%H%M%S)"

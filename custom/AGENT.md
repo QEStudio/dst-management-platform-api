@@ -81,16 +81,16 @@ git switch custom && git merge --no-ff feature/<name>
 git switch custom
 ./custom/status.sh                          # 体检：落后数 + 本地足迹
 ./custom/sync-upstream.sh --dry-run         # 预演：只看上游改了哪些文件
-./custom/sync-upstream.sh --check          # 正式：快进 master → rebase custom（自动备份分支）→ make check
+./custom/sync-upstream.sh --check          # 正式：快进 master → 同步 custom（auto：已跟踪远端则 merge）→ make check
 ```
 
-脚本行为：fetch upstream → `master` 仅 `--ff-only` 到 `upstream/master` → 建 `custom-backup-<时间>` → `custom` rebase 到新 `master`。已推送到 fork 的 `custom` 用 `--mode=merge` 避免改写历史；`--push` 只在确认 `origin` 是用户 fork 时才用。
+脚本行为：fetch upstream → `master` 仅 `--ff-only` 到 `upstream/master` → 建 `custom-backup-<时间>` → `custom` 同步到新 `master`。默认 `--mode=auto`：`custom` 已配置远端跟踪（本仓库已推送 origin/custom）时自动 merge，避免改写已推送历史；仅本地未推送时才 rebase。`--push` 只在确认 `origin` 是用户 fork 时才用。
 
 冲突处理：
 
-- 先 `git status` 看冲突文件，通常只有接线点文件（`run.go`/`code_registry.go`/`AllTables` 附近）——两边都加了一行时手动合并保留双方，`git add` 后 `git rebase --continue`。
+- 先 `git status` 看冲突文件，通常只有接线点文件（`run.go`/`code_registry.go`/`AllTables` 附近）——两边都加了一行时手动合并保留双方，`git add` 后按当前模式继续：merge 用 `git merge --continue`，rebase 用 `git rebase --continue`。
 - 核心逻辑冲突：逐个提交判断「保留上游修正」还是「保留本地定制」，不要无脑 `--ours/--theirs` 整文件覆盖。
-- 放弃本次同步：`git rebase --abort`，然后改用 `--mode=merge` 重试；任何情况下不要删除备份分支、不要 `reset --hard` 丢定制。
+- 放弃本次同步：merge 用 `git merge --abort`，rebase 用 `git rebase --abort`；任何情况下不要删除备份分支、不要 `reset --hard` 丢定制。
 
 同步后必做：`make check` + 构建一次后端（第 6 节）。**不要用面板内的官方自更新升级定制版**（它会下载官方二进制覆盖定制代码）；定制版升级 = git 同步 + 重新编译。
 
