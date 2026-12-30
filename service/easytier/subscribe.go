@@ -27,9 +27,10 @@ type SubscribeRequest struct {
 
 // SubscribeLinkData 返回给面板前端的订阅信息（前端拼当前面板 origin 成完整链接）
 type SubscribeLinkData struct {
-	DeviceID int    `json:"deviceId"`
-	Token    string `json:"token"`
-	Path     string `json:"path"` // /v3/easytier/subscribe/<token>
+	DeviceID   int    `json:"deviceId"`
+	Token      string `json:"token"`
+	Path       string `json:"path"`       // /v3/easytier/subscribe/<token>
+	ListenPort int    `json:"listenPort"` // 同端口订阅服务的 TCP 端口（>0 时链接拼 http://主机:该端口/path），0 表示走面板主端口
 }
 
 // SubscribeLink 生成（或轮换）设备订阅令牌并返回订阅路径
@@ -55,9 +56,10 @@ func (s *Service) SubscribeLink(req SubscribeRequest) service.Result {
 		}
 	}
 	return service.Msg("easytier subscribe link", SubscribeLinkData{
-		DeviceID: device.ID,
-		Token:    token,
-		Path:     "/v3/easytier/subscribe/" + token,
+		DeviceID:   device.ID,
+		Token:      token,
+		Path:       "/v3/easytier/subscribe/" + token,
+		ListenPort: s.SubscribePort(),
 	})
 }
 
