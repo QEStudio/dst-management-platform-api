@@ -16,7 +16,7 @@
 | 名称 | 规则 |
 |---|---|
 | `upstream` 远端 | 官方原仓库 `miracleEverywhere/dst-management-platform-api`。只 `fetch`，**禁止 push** |
-| `origin` 远端 | 用户自己的 fork（如果已配置）。没有 fork 凭据时不要编造地址、不要尝试推送 |
+| `origin` 远端 | 本项目的 fork：`https://github.com/QEStudio/dst-management-platform-api.git`。只推送 `custom` 或用户的 feature 分支；禁止向 `upstream` 推送 |
 | `master` | 上游纯镜像。**禁止在其上写任何自有代码/提交**，只能 `git merge --ff-only upstream/master` 快进 |
 | `custom` | 本地定制的集成分支。所有自有改动最终落在这里 |
 | `feature/<name>` | 每个新功能从 `custom` 切出，完成后 merge 回 `custom`。一个功能一个分支，不要把多个无关功能攒在一个分支 |
@@ -50,7 +50,7 @@
 ## 3. 加一个新功能的标准流程（主程序）
 
 ```bash
-git switch custom && git pull --ff-only   # 确保基线最新（若有 origin；无则跳过 pull）
+git switch custom && git pull --ff-only origin custom   # 确保基线最新
 git switch -c feature/<name>
 ```
 
@@ -123,4 +123,4 @@ git switch custom
 | 全新的独立功能 | 新建模块（第 3 节全流程），新号段错误码 |
 | 只改行为不加接口（如改文案、默认值） | 优先改配置/i18n/数据，而非改核心函数；改不动才动 `dst/` 等并单独提交 |
 | 上游已实现你本地的功能 | 同步时该提交可能与上游重复：rebase 冲突处优先保留上游实现，删本地重复提交 |
-| 用户要推送 fork | 确认 `origin` 存在且是用户 fork 后 `git push origin custom`；`master` 不推、不往 `upstream` 推任何东西 |
+| 用户要推送 fork | 确认在 `custom` 或 feature 分支后 `git push origin <分支>`；`master` 不推、不往 `upstream` 推任何东西 |

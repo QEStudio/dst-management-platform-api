@@ -12,7 +12,7 @@
 | `master` 分支 | 上游镜像 | **只快进**到 `upstream/master`，不放任何自有提交 |
 | `custom` 分支 | 我们全部的定制 | 所有自有改动（含本目录）只进这个分支 |
 | `feature/<名字>` | 单个新功能的主题分支 | 从 `custom` 切出，做完 merge 回 `custom`；一个功能一个分支、一个主题一个提交系列 |
-| `origin` 远端 | 你自己的 GitHub fork（可选，建好后加） | 推 `custom`，不要把 `custom` 推成 fork 的 master 镜像 |
+| `origin` 远端 | 本项目的 GitHub fork：`QEStudio/dst-management-platform-api` | 推 `custom`（及 `feature/*` 需要时），不要把 `custom` 推成 fork 的 master 镜像 |
 
 同步上游一句话：
 
@@ -22,12 +22,15 @@
 ./custom/status.sh                   # 先体检：落后几个提交、我们改了哪些上游文件
 ```
 
-若还没有 fork，先在 GitHub 建 fork，然后：
+远端已配置好：
 
 ```bash
-git remote add origin git@github.com:<你的用户名>/dst-management-platform-api.git
+git remote -v
+# origin   https://github.com/QEStudio/dst-management-platform-api.git   # 本项目的 fork
 git push -u origin custom            # 只推 custom，不要推 master
 ```
+
+GitHub 仓库首页默认分支建议设为 `custom`，这样访问仓库时能看到定制版 README；`master` 保持上游镜像。
 
 ### 为什么这样能少冲突
 
