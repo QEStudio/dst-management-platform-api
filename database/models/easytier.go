@@ -15,11 +15,15 @@ const (
 // 端口列与 easytier_settings 的历史列互为镜像（service 层双向同步），
 // 老库首启时从 setting 列种子化生成两行内置组。
 type EasytierGroup struct {
-	ID        int       `gorm:"primaryKey;not null;column:id" json:"id"`
-	Name      string    `gorm:"column:name;uniqueIndex" json:"name"`
-	TCPPorts  string    `gorm:"column:tcp_ports;default:22,80,443,8080" json:"tcpPorts"`
-	UDPPorts  string    `gorm:"column:udp_ports;default:53" json:"udpPorts"`
+	ID   int    `gorm:"primaryKey;not null;column:id" json:"id"`
+	Name string `gorm:"column:name;uniqueIndex" json:"name"`
+	// 端口列不设 gorm 默认：空字符串是合法值（不放行），带 default 会被 GORM
+	// 当作零值省略并回落到数据库默认值，悄悄变成放行一堆端口
+	TCPPorts  string    `gorm:"column:tcp_ports" json:"tcpPorts"`
+	UDPPorts  string    `gorm:"column:udp_ports" json:"udpPorts"`
 	Builtin   bool      `gorm:"column:builtin;default:false" json:"builtin"` // 内置组：不可删、不可改名
+	Remark    string    `gorm:"column:remark;default:" json:"remark"`        // 备注/来源说明（如所属房间名）
+	RoomID    int       `gorm:"column:room_id;default:0" json:"roomID"`      // 房间托管组标记：>0 表示由 DMP 房间自动同步（房间创建/更新时建组开放世界端口，删除时自动移除），面板不可删/改名
 	SortOrder int       `gorm:"column:sort_order;default:0" json:"sortOrder"`
 	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
 	UpdatedAt time.Time `gorm:"column:updated_at" json:"updatedAt"`
@@ -32,16 +36,17 @@ func (EasytierGroup) TableName() string {
 // EasytierSetting 是 EasyTier Hub 服务器的单行设置（全表只保留一行，DAO 初始化时补默认值）。
 // 网络密钥不在库里：单独存放在数据目录 easytier/.secret（0600），与 server/start.sh 一致。
 type EasytierSetting struct {
-	ID            int       `gorm:"primaryKey;not null;column:id" json:"id"`
-	Enabled       bool      `gorm:"column:enabled;default:true" json:"enabled"` // 面板启动时是否自动拉起服务器
-	ListenPort    int       `gorm:"column:listen_port;default:11010" json:"listenPort"`
-	VirtualIP     string    `gorm:"column:virtual_ip;default:10.144.144.1" json:"virtualIP"`
-	NetworkName   string    `gorm:"column:network_name;default:easylan" json:"networkName"`
-	TCPPorts      string    `gorm:"column:tcp_ports;default:22,80,443,8080" json:"tcpPorts"`            // 默认网络组 TCP 放行
-	UDPPorts      string    `gorm:"column:udp_ports;default:53" json:"udpPorts"`                        // 默认网络组 UDP 放行
-	AdminTCPPorts string    `gorm:"column:admin_tcp_ports;default:22,80,443,8080" json:"adminTcpPorts"` // 管理员网络组 TCP 放行
-	AdminUDPPorts string    `gorm:"column:admin_udp_ports;default:53" json:"adminUdpPorts"`             // 管理员网络组 UDP 放行
-	CorePath      string    `gorm:"column:core_path" json:"corePath"`                                   // 空则自动探测 easytier-core
+	ID          int    `gorm:"primaryKey;not null;column:id" json:"id"`
+	Enabled     bool   `gorm:"column:enabled;default:true" json:"enabled"` // 面板启动时是否自动拉起服务器
+	ListenPort  int    `gorm:"column:listen_port;default:11010" json:"listenPort"`
+	VirtualIP   string `gorm:"column:virtual_ip;default:10.144.144.1" json:"virtualIP"`
+	NetworkName string `gorm:"column:network_name;default:easylan" json:"networkName"`
+	// 端口列同组表：不设 gorm 默认，空字符串合法（不放行），初值由 DAO 显式写入
+	TCPPorts      string    `gorm:"column:tcp_ports" json:"tcpPorts"`            // 默认网络组 TCP 放行（镜像）
+	UDPPorts      string    `gorm:"column:udp_ports" json:"udpPorts"`            // 默认网络组 UDP 放行（镜像）
+	AdminTCPPorts string    `gorm:"column:admin_tcp_ports" json:"adminTcpPorts"` // 管理员网络组 TCP 放行（镜像）
+	AdminUDPPorts string    `gorm:"column:admin_udp_ports" json:"adminUdpPorts"` // 管理员网络组 UDP 放行（镜像）
+	CorePath      string    `gorm:"column:core_path" json:"corePath"`            // 空则自动探测 easytier-core
 	RpcPortal     string    `gorm:"column:rpc_portal;default:127.0.0.1:15888" json:"rpcPortal"`
 	CreatedAt     time.Time `gorm:"column:created_at" json:"createdAt"`
 	UpdatedAt     time.Time `gorm:"column:updated_at" json:"updatedAt"`

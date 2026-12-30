@@ -2,6 +2,9 @@ package easytier
 
 import (
 	"errors"
+	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 
 	"dst-management-platform-api/constant"
@@ -23,6 +26,8 @@ import (
 type GroupView struct {
 	ID                int      `json:"id"`
 	Name              string   `json:"name"`
+	Remark            string   `json:"remark"`
+	RoomID            int      `json:"roomID"` // >0 为房间托管组（随房间自动同步）
 	TCPPorts          string   `json:"tcpPorts"`
 	UDPPorts          string   `json:"udpPorts"`
 	EffectiveTCPPorts string   `json:"effectiveTcpPorts"` // 管理口已雕刻
@@ -40,12 +45,13 @@ type GroupCreateRequest struct {
 }
 
 // GroupUpdateRequest 编辑网络组入参：Name 为目标组名（不可空），
-// NewName 非空且与 Name 不同时执行改名（仅自定义组）；端口空字符串表示不改。
+// NewName 非空且与 Name 不同时执行改名（仅自定义组）；端口用指针区分
+// "字段缺失=不改"与"空字符串=清空本组端口"（普通组出厂即为空）。
 type GroupUpdateRequest struct {
-	Name     string `json:"name"`
-	NewName  string `json:"newName"`
-	TCPPorts string `json:"tcpPorts"`
-	UDPPorts string `json:"udpPorts"`
+	Name     string  `json:"name"`
+	NewName  string  `json:"newName"`
+	TCPPorts *string `json:"tcpPorts"`
+	UDPPorts *string `json:"udpPorts"`
 }
 
 // GroupByNameRequest 按组名删除入参
@@ -158,7 +164,7 @@ func (s *Service) toGroupView(row *models.EasytierGroup) GroupView {
 		members = []string{}
 	}
 	return GroupView{
-		ID: row.ID, Name: row.Name,
+		ID: row.ID, Name: row.Name, Remark: row.Remark, RoomID: row.RoomID,
 		TCPPorts: row.TCPPorts, UDPPorts: row.UDPPorts,
 		EffectiveTCPPorts: easytier.PortsString(effTCP),
 		EffectiveUDPPorts: easytier.PortsString(effUDP),
@@ -267,6 +273,9 @@ func (s *Service) GroupUpdate(actor service.Actor, req GroupUpdateRequest) servi
 	}
 	newName := strings.TrimSpace(req.NewName)
 	renaming := newName != "" && newName != name
+	if renaming && group.RoomID > 0 {
+		return service.FailF(constant.CodeEasytierGroupRoomManaged, name)
+	}
 	if renaming {
 		if group.Builtin {
 			return service.Fail(constant.CodeEasytierGroupBuiltin)
@@ -279,11 +288,11 @@ func (s *Service) GroupUpdate(actor service.Actor, req GroupUpdateRequest) servi
 		}
 	}
 	tcpStr, udpStr := group.TCPPorts, group.UDPPorts
-	if strings.TrimSpace(req.TCPPorts) != "" {
-		tcpStr = req.TCPPorts
+	if req.TCPPorts != nil {
+		tcpStr = *req.TCPPorts
 	}
-	if strings.TrimSpace(req.UDPPorts) != "" {
-		udpStr = req.UDPPorts
+	if req.UDPPorts != nil {
+		udpStr = *req.UDPPorts
 	}
 	tcpPorts, udpPorts, err := s.parseGroupPorts(setting, name, tcpStr, udpStr)
 	if err != nil {
@@ -338,6 +347,9 @@ func (s *Service) GroupDelete(actor service.Actor, req GroupByNameRequest) servi
 	if group.Builtin {
 		return service.Fail(constant.CodeEasytierGroupBuiltin)
 	}
+	if group.RoomID > 0 {
+		return service.FailF(constant.CodeEasytierGroupRoomManaged, name)
+	}
 	count, err := s.groupDao.CountMembers(name)
 	if err != nil {
 		logger.Logger.Errorf("统计网络组成员失败, err: %v", err)
@@ -355,4 +367,91 @@ func (s *Service) GroupDelete(actor service.Actor, req GroupByNameRequest) servi
 		return res
 	}
 	return service.Msg("easytier group deleted", nil)
+}
+
+// RoomGroupName 房间托管网络组的组名（与房间一一对应，rooms.id 不变则组不变）。
+func RoomGroupName(roomID int) string {
+	return "room-" + strconv.Itoa(roomID)
+}
+
+// SyncRoomGroup 把一个 DMP 房间同步为 EasyTier 网络组：组名 room-<id>，
+// TCP 不放行（DST 世界流量全走 UDP），UDP 放行该房间各世界的 server_port +
+// authentication_port。房间创建时端口冲突已在房间层 checkGamePort 保证
+// （跨房间不重复），这里再过一遍 EasyTier 端口禁令（接入/RPC 端口）：
+// 命中禁令只回报错误，房间本身不受影响（调用方记 Warn 即可）。
+// 房间更名/改端口后重复调用即完成同步（upsert）；组内设备归属不变。
+func (s *Service) SyncRoomGroup(roomID int, roomName string, udpPorts []int) error {
+	setting, res, ok := s.loadSetting()
+	if !ok {
+		return fmt.Errorf("%s", res.Msg)
+	}
+	if err := s.ensureGroups(setting); err != nil {
+		return fmt.Errorf("初始化网络组失败: %w", err)
+	}
+	name := RoomGroupName(roomID)
+	seen := map[int]bool{}
+	udpStrs := []string{}
+	for _, p := range udpPorts {
+		if p <= 0 || seen[p] {
+			continue
+		}
+		seen[p] = true
+		udpStrs = append(udpStrs, strconv.Itoa(p))
+	}
+	sort.Strings(udpStrs)
+	if err := easytier.ValidateGroupPorts("网络组 "+name, []string{}, udpStrs, setting.ListenPort, easytier.RPCPort(setting.RpcPortal)); err != nil {
+		return err
+	}
+	udpStr := easytier.PortsString(udpStrs)
+	row, err := s.groupDao.GetByRoomID(roomID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// 按组名再查一次，兼容历史上手工建过的同名组
+		row, err = s.groupDao.GetByName(name)
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("读取房间网络组失败: %w", err)
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) || row == nil {
+		row = &models.EasytierGroup{
+			Name: name, Remark: roomName, RoomID: roomID,
+			TCPPorts: "", UDPPorts: udpStr, SortOrder: 200,
+		}
+		if err := s.groupDao.Create(row); err != nil {
+			return fmt.Errorf("新建房间网络组失败: %w", err)
+		}
+	} else {
+		row.Remark, row.RoomID = roomName, roomID
+		row.TCPPorts, row.UDPPorts = "", udpStr
+		if err := s.groupDao.Update(row); err != nil {
+			return fmt.Errorf("更新房间网络组失败: %w", err)
+		}
+	}
+	logger.Logger.Infof("EasyTier 房间网络组已同步, group: %s, udp: %s", name, udpStr)
+	if res := s.applyACLIfRunning(); res.Code != 200 {
+		return fmt.Errorf("%s", res.Msg)
+	}
+	return nil
+}
+
+// RemoveRoomGroup 房间删除时移除其托管网络组：组内设备先迁回默认网络组
+// （默认组出厂不放行任何端口，等于即时收回该房间的访问面）。
+func (s *Service) RemoveRoomGroup(roomID int) error {
+	row, err := s.groupDao.GetByRoomID(roomID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("读取房间网络组失败: %w", err)
+	}
+	if err := s.groupDao.RenameMembers(row.Name, easytier.GroupDefault); err != nil {
+		return fmt.Errorf("迁移房间网络组成员失败: %w", err)
+	}
+	if err := s.groupDao.Delete(row); err != nil {
+		return fmt.Errorf("删除房间网络组失败: %w", err)
+	}
+	logger.Logger.Infof("EasyTier 房间网络组已移除, group: %s", row.Name)
+	if res := s.applyACLIfRunning(); res.Code != 200 {
+		return fmt.Errorf("%s", res.Msg)
+	}
+	return nil
 }

@@ -24,6 +24,64 @@ type Service struct {
 	uidMapDao        *dao.UidMapDAO
 	roomAISettingDao *dao.RoomAISettingDAO
 	aiManager        *aichat.Manager
+	easytierSync     EasytierSync // EasyTier 房间网络组同步（run.go 接线，未接时为 nil）
+}
+
+// EasytierSync 是房间到 EasyTier 网络组的同步契约（service/easytier 实现）：
+// 每个房间对应一个 room-<id> 网络组，UDP 放行各世界 server_port +
+// authentication_port；房间删除时自动移除组（成员迁回默认组）。
+// 同步失败只记 Warn，不阻断房间本身的创建/更新/删除（房间端口冲突已在
+// 本层 checkGamePort 保证跨房间唯一，这里是组网侧的镜像）。
+type EasytierSync interface {
+	SyncRoomGroup(roomID int, roomName string, udpPorts []int) error
+	RemoveRoomGroup(roomID int) error
+}
+
+// SetEasytierSync 接线 EasyTier 同步实现（cmd/dmp/run.go 在两边服务构造后调用）
+func (s *Service) SetEasytierSync(sync EasytierSync) {
+	s.easytierSync = sync
+}
+
+// syncEasytierRoomGroup 按房间当前库内世界配置同步其 EasyTier 网络组
+func (s *Service) syncEasytierRoomGroup(roomID int) {
+	if s.easytierSync == nil || roomID == 0 {
+		return
+	}
+	room, err := s.roomDao.GetRoomByID(roomID)
+	if err != nil {
+		logger.Logger.Warnf("同步 EasyTier 房间网络组失败（读房间）, roomID: %d, err: %v", roomID, err)
+		return
+	}
+	worlds, err := s.worldDao.GetWorldsByRoomID(roomID)
+	if err != nil {
+		logger.Logger.Warnf("同步 EasyTier 房间网络组失败（读世界）, roomID: %d, err: %v", roomID, err)
+		return
+	}
+	seen := map[int]bool{}
+	ports := []int{}
+	for _, world := range *worlds {
+		// 玩家经隧道进入世界需要 server_port 与 authentication_port（均 UDP）；
+		// master_server_port 是同机分片间通道，不经隧道开放
+		for _, p := range []int{world.ServerPort, world.AuthenticationPort} {
+			if p > 0 && !seen[p] {
+				seen[p] = true
+				ports = append(ports, p)
+			}
+		}
+	}
+	if err := s.easytierSync.SyncRoomGroup(roomID, room.GameName, ports); err != nil {
+		logger.Logger.Warnf("同步 EasyTier 房间网络组失败, roomID: %d, err: %v", roomID, err)
+	}
+}
+
+// removeEasytierRoomGroup 房间删除后移除其 EasyTier 网络组
+func (s *Service) removeEasytierRoomGroup(roomID int) {
+	if s.easytierSync == nil || roomID == 0 {
+		return
+	}
+	if err := s.easytierSync.RemoveRoomGroup(roomID); err != nil {
+		logger.Logger.Warnf("移除 EasyTier 房间网络组失败, roomID: %d, err: %v", roomID, err)
+	}
 }
 
 // New 创建房间模块 service

@@ -35,14 +35,16 @@ const (
 	DefaultVirtualIP = "10.144.144.1"
 	// DefaultNetworkName 默认网络名
 	DefaultNetworkName = "easylan"
-	// DefaultTCPPorts 默认允许客户端访问的服务器 TCP 服务端口
-	DefaultTCPPorts = "22,80,443,8080"
-	// DefaultUDPPorts 默认网络组默认允许访问的服务器 UDP 服务端口
-	DefaultUDPPorts = "53"
-	// DefaultAdminTCPPorts 管理员网络组默认 TCP 放行（初版与默认网络组一致，面板里可独立改）
-	DefaultAdminTCPPorts = DefaultTCPPorts
-	// DefaultAdminUDPPorts 管理员网络组默认 UDP 放行
-	DefaultAdminUDPPorts = DefaultUDPPorts
+	// DefaultTCPPorts 普通（默认）网络组默认放行端口：出厂不预置任何服务端口，
+	// 由管理员在面板里按需设置（空列表=不放行，渲染层不产出该组规则）
+	DefaultTCPPorts = ""
+	// DefaultUDPPorts 普通（默认）网络组默认 UDP 放行端口：同上，默认空
+	DefaultUDPPorts = ""
+	// DefaultAdminTCPPorts 管理员网络组默认 TCP 放行：涵盖 DMP 面板默认管理口
+	// 8080（四位默认端口）；管理口在渲染时自动雕刻，实际访问靠管理员设备专属规则
+	DefaultAdminTCPPorts = "8080"
+	// DefaultAdminUDPPorts 管理员网络组默认 UDP 放行：DNS
+	DefaultAdminUDPPorts = "53"
 	// DefaultRPCPortal 本地管理口，只允许回环地址
 	DefaultRPCPortal = "127.0.0.1:15888"
 	// NoTunPseudoIP 无 TUN 用户态代理栈的伪源地址（与 server/start.sh 的渲染适配一致）
@@ -56,6 +58,13 @@ const (
 	PriorityAdminGroupAllow = 1500
 	// PriorityPing 已启用登记设备 ping 服务器的优先级，低于全部组规则
 	PriorityPing = 900
+	// PriorityUdpWhitelistBuiltin easytier-core 内置 udp_whitelist 规则的优先级（核心固定 1000）：
+	// 该规则以任意源放行 UDP 端口并集，压在它之下的组隔离都会被它绕过（实测未登记设备可达任意组 UDP 端口），
+	// 因此组放行规则之下的兜底 DROP 必须排在它上面（见 PriorityCatchAllDrop）。
+	PriorityUdpWhitelistBuiltin = 1000
+	// PriorityCatchAllDrop 兜底 DROP 的优先级：高于内置 udp_whitelist(1000)、低于全部网络组放行规则；
+	// 组放行规则按渲染顺序递减时不得跌破它（跌破即被兜底误杀，渲染时直接报错）。
+	PriorityCatchAllDrop = PriorityUdpWhitelistBuiltin + 1
 )
 
 // 网络组常量（设备归组，决定其可访问的服务器端口集合）
@@ -148,7 +157,8 @@ type Config struct {
 }
 
 // ParsePorts 解析逗号分隔的端口列表（单端口或 a-b 范围），并去重保序。
-// 空列表在 EasyTier ACL 中表示"不限端口"，是最危险的误配，因此空输入直接报错。
+// 空输入合法，返回空列表：语义是"不放行任何端口"（普通组出厂即为空）。
+// 渲染层对空有效列表不产出 ACL 规则，绝不会生成"空 ports = 放行全部"的规则。
 func ParsePorts(input string) ([]string, error) {
 	parts := strings.Split(input, ",")
 	seen := map[string]bool{}
@@ -165,9 +175,6 @@ func ParsePorts(input string) ([]string, error) {
 			seen[p] = true
 			out = append(out, p)
 		}
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("端口列表不能为空（空列表在 ACL 中表示放行全部端口）")
 	}
 	return out, nil
 }
@@ -337,7 +344,8 @@ func ValidateSettings(s Settings, mgmtPort int) error {
 	return nil
 }
 
-// ValidateGroupPorts 校验一个网络组的 TCP/UDP 放行端口：非空、逐项合法、
+// ValidateGroupPorts 校验一个网络组的 TCP/UDP 放行端口：逐项合法（允许为空，
+// 空表示该组不放行）、
 // RPC 管理端口不许出现在任何组列表里、接入监听端口不许作为 UDP 服务端口。
 // label 用于错误信息定位（如“网络组 game 的 TCP”）。
 func ValidateGroupPorts(label string, tcpPorts, udpPorts []string, listenPort, rpcPort int) error {
@@ -348,9 +356,8 @@ func ValidateGroupPorts(label string, tcpPorts, udpPorts []string, listenPort, r
 }
 
 func validatePortList(label string, list []string, rpcPort, listenPort int, udp bool) error {
-	if len(list) == 0 {
-		return fmt.Errorf("%s 放行端口不能为空（空列表在 ACL 中表示放行全部端口）", label)
-	}
+	// 空列表合法：表示该组不放行任何端口（渲染层对空有效列表不产出规则，
+	// 不会生成"空 ports = 放行全部"的 ACL 规则）
 	for _, p := range list {
 		if err := validatePortItem(p); err != nil {
 			return err
@@ -443,6 +450,22 @@ func (c Config) EffectivePorts() (tcpPorts, udpPorts []string) {
 // 返回空列表（调用方 buildConfig 已按默认组兜底，这里不做隐式放行）。
 func (c Config) EffectiveAdminPorts() (tcpPorts, udpPorts []string) {
 	return c.EffectiveGroupPorts(GroupAdmin)
+}
+
+// EffectiveTCPPorts 返回全部网络组雕刻后 TCP 端口的并集（兜底 DROP 规则用）。
+func (c Config) EffectiveTCPPorts() []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, g := range c.OrderedGroups() {
+		tcpPorts, _ := c.EffectiveGroupPorts(g.Name)
+		for _, p := range tcpPorts {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
 }
 
 // EffectiveUDPPorts 返回全部网络组雕刻后 UDP 端口的并集（server.toml 的
@@ -551,7 +574,11 @@ func RenderConfig(c Config) (string, error) {
 	b.WriteString("enable_ipv6 = false\n")
 	b.WriteString("default_protocol = \"udp\"\n")
 
-	b.WriteString(aclSection(c, subnet, server32, admin))
+	aclText, err := aclSection(c, subnet, server32, admin)
+	if err != nil {
+		return "", err
+	}
+	b.WriteString(aclText)
 	return b.String(), nil
 }
 
@@ -659,7 +686,7 @@ func ipList(devices []Device) string {
 	return strings.Join(parts, ", ")
 }
 
-func aclSection(c Config, subnet string, server32 string, admin *Device) string {
+func aclSection(c Config, subnet string, server32 string, admin *Device) (string, error) {
 	var b strings.Builder
 	// subnet 参数保留（调用方按服务器虚拟 IP 推导），组隔离后不再用网段做源地址。
 	_ = subnet
@@ -712,7 +739,15 @@ stateful = true
 
 	// 各网络组 -> 本组端口（源地址只含该组已启用登记设备的 /32；组间源集合互不重叠，
 	// 优先级只用于排序展示与 ACL 统计区分）。管理员组居首取最高组基数 1500，
-	// 其余组按渲染顺序每组递减 10；ping 固定在组规则之下。
+	// 其余组按渲染顺序每组递减 step（默认 10，组多时收窄，但最低组放行优先级
+	// 不得跌破兜底 DROP 的 PriorityCatchAllDrop，否则兜底会反压组规则）；ping 固定在组规则之下。
+	step := 10
+	if n := len(groups); n > 1 && step*(n-1) > PriorityAdminGroupAllow-PriorityCatchAllDrop-9 {
+		step = (PriorityAdminGroupAllow - PriorityCatchAllDrop - 9) / (n - 1)
+		if step < 2 || PriorityAdminGroupAllow-step*(n-1)-1 <= PriorityCatchAllDrop {
+			return "", fmt.Errorf("网络组数量过多（%d 组），无法分配高于兜底 DROP 优先级的组放行规则", n)
+		}
+	}
 	for i, g := range groups {
 		members := enabledGroupDevices(c.Devices, g.Name)
 		if len(members) == 0 {
@@ -720,7 +755,7 @@ stateful = true
 		}
 		memberIPs := ipList(members)
 		gName := sanitizeRuleName(g.Name)
-		base := PriorityAdminGroupAllow - i*10
+		base := PriorityAdminGroupAllow - i*step
 		gTCP, gUDP := c.EffectiveGroupPorts(g.Name)
 		if len(gTCP) > 0 {
 			fmt.Fprintf(&b, `
@@ -750,6 +785,33 @@ action = 1
 stateful = true
 `, gName, base-1, tomlPorts(gUDP), memberIPs, strconv.Quote(server32))
 		}
+	}
+
+	// 兜底 DROP：内置 udp_whitelist 规则（优先级 1000）以任意源放行 UDP 端口并集，
+	// 未登记/跨组设备的 UDP 包若没被组规则匹配会穿过它直达服务（实测泄漏）。
+	// 在它之上（1001）放一条按并集端口的 DROP：组放行规则先匹配放行，未命中者到此丢弃。
+	// TCP 同理对称放置（并集已雕刻管理口，不影响管理员设备访问管理口的 2000 放行）。
+	if udpUnion := c.EffectiveUDPPorts(); len(udpUnion) > 0 {
+		fmt.Fprintf(&b, `
+[[acl.acl_v1.chains.rules]]
+name = "deny-udp-not-allowed"
+priority = %d
+enabled = true
+protocol = 2
+ports = [%s]
+action = 2
+`, PriorityCatchAllDrop, tomlPorts(udpUnion))
+	}
+	if tcpUnion := c.EffectiveTCPPorts(); len(tcpUnion) > 0 {
+		fmt.Fprintf(&b, `
+[[acl.acl_v1.chains.rules]]
+name = "deny-tcp-not-allowed"
+priority = %d
+enabled = true
+protocol = 1
+ports = [%s]
+action = 2
+`, PriorityCatchAllDrop, tomlPorts(tcpUnion))
 	}
 
 	// ping 服务器：仅已启用登记设备（全组共用）
@@ -858,8 +920,9 @@ chain_type = 3
 enabled = true
 default_action = 2
 `)
-	return b.String()
+	return b.String(), nil
 }
+
 func sanitizeRuleName(s string) string {
 	r := strings.NewReplacer(".", "-", "/", "-")
 	return r.Replace(s)

@@ -258,6 +258,9 @@ func (s *Service) importRoomFromZip(actor service.Actor, savePath, unzipPath str
 		}
 	}
 
+	// EasyTier：导入建房/覆盖存档后按当前世界端口同步房间网络组
+	s.syncEasytierRoomGroup(room.ID)
+
 	return &room, 0, nil
 }
 
