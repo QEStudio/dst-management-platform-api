@@ -63,7 +63,7 @@ git switch -c feature/<name>
    - 路由挂 `constant.ApiVersion`，按需 `middleware.TokenCheck()` / `AdminOnly()`
    - 新增 SSE/下载/流式接口时，同步检查 `cmd/dmp/run.go` 的 gzip 排除名单
 5. **接线** → `cmd/dmp/run.go` 一处小改（见第 2 节）
-6. **前端**（如有）→ 在前端仓库 `dst-management-platform-web` 的本地 `custom` 分支开发，构建后 `make copy-frontend` 替换 `embedFS/dist/`，产物单独成提交并注明来源版本
+6. **前端**（如有）→ 在前端仓库 `../dst-management-platform-web` 的本地 `custom` 分支开发，构建后在前端仓库执行 `./custom/build-to-backend.sh standard`（或 `lite`/`all`）替换 `embedFS/dist/` 或 `lite/dist-lite/`，产物在本仓库单独成提交并注明来源版本
 7. **验证**（见第 6 节）→ 通过后 merge 回 `custom`：
 
 ```bash

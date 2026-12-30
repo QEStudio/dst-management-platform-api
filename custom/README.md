@@ -46,9 +46,11 @@ GitHub 仓库首页默认分支建议设为 `custom`，这样访问仓库时能�
    先问能不能做成新模块调用现有导出函数；实在要改，单独一个提交、改动尽量
    收敛在一个函数内并在提交信息注明，rebase 冲突时能整块取舍。
 4. **前端不在本仓库。** `embedFS/dist/` 是独立前端仓库
-   （`dst-management-platform-web`）构建产物（含哈希文件名），**永远不要手改**；
-   前端功能改前端仓库（同步方式同理：master 镜像 + custom 分支），构建后
-   `make copy-frontend` 整体替换并单独提交。精简版前端是 `lite/dist-lite/`，同理。
+   （本地 fork：`../dst-management-platform-web`，origin=QEStudio fork，upstream=miracleEverywhere；
+   同样采用 `master` 镜像 + `custom` 分支）构建产物（含哈希文件名），**永远不要手改**；
+   前端功能改前端仓库，构建后在前端仓库执行 `./custom/build-to-backend.sh standard`
+   或 `lite` / `all` 整体替换分别对应的 `embedFS/dist/`、`lite/dist-lite/`，前端产物在后端仓库单独提交。
+   精简版前端是 `lite/dist-lite/`，同理。
 
 ## 这个平台有什么功能（代码核对，版本 v3.2.4）
 
@@ -109,8 +111,9 @@ Go 1.27.5 后端，HTTP=Gin、存储=GORM+SQLite、调度=gocron、日志=Zap；
    `TokenCheck()`/`AdminOnly()`，SSE/下载类要同步检查 `run.go` 里 gzip 排除名单）。
 5. **接线**（唯一改老文件的一步）：`cmd/dmp/run.go` 里构造 DAO→Service→
    `NewHandler(svc).RegisterRoutes(r)`，保持和相邻模块同样的写法。
-6. **前端**：在前端仓库加页面/接口调用，构建后替换 `embedFS/dist/`
-   （`make copy-frontend`），前端产物单独一个提交，不与后端代码混提。
+6. **前端**：在前端仓库 `../dst-management-platform-web` 的本地 `custom` 分支开发，
+   构建后在前端仓库执行 `./custom/build-to-backend.sh standard`（或 `lite`/`all`）替换
+   `embedFS/dist/` 或 `lite/dist-lite/`，前端产物单独一个提交，不与后端代码混提。
 7. **验证**：`gofmt -w` 改过的 Go 文件 → `make check`
    （codes-verify + gofmt 全仓 + `go vet ./...`）→ 构建
    `CGO_ENABLED=0 go build -o dmp ./cmd/dmp`。仓库无 `_test.go`（见
