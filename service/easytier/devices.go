@@ -33,11 +33,13 @@ type DeviceListData struct {
 	Running           bool            `json:"running"`
 }
 
-// DeviceCreateRequest 登记设备入参；VirtualIP 留空自动分配网段内下一个空闲地址
+// DeviceCreateRequest 登记设备入参；VirtualIP 留空自动分配网段内下一个空闲地址；
+// Group 留空按默认网络组（第一个登记的设备强制为管理员网络组 + 管理员设备）
 type DeviceCreateRequest struct {
 	Name      string `json:"name"`
 	Remark    string `json:"remark"`
 	VirtualIP string `json:"virtualIP"`
+	Group     string `json:"group"`
 }
 
 // DeviceUpdateRequest 编辑设备入参（指针字段表示不改该项）
@@ -46,6 +48,7 @@ type DeviceUpdateRequest struct {
 	Name    *string `json:"name"`
 	Remark  *string `json:"remark"`
 	Enabled *bool   `json:"enabled"`
+	Group   *string `json:"group"` // 网络组 default/admin（管理员设备锁定管理员组）
 }
 
 // DeviceIDRequest 只带设备 ID 的入参（删除 / 转移管理员 / 连接参数）
@@ -181,9 +184,13 @@ func (s *Service) DeviceCreate(actor service.Actor, req DeviceCreateRequest) ser
 		logger.Logger.Errorf("统计接入设备失败, err: %v", err)
 		return service.Fail(constant.CodeEasytierDBError)
 	}
+	group := easytier.NormalizeGroup(req.Group)
+	if count == 0 {
+		group = easytier.GroupAdmin // 第一个登记的设备是管理员设备，恒属管理员网络组
+	}
 	device := models.EasytierDevice{
 		Name: strings.TrimSpace(req.Name), VirtualIP: virtualIP,
-		IsAdmin: count == 0, Enabled: true, Remark: remark,
+		IsAdmin: count == 0, Group: group, Enabled: true, Remark: remark,
 	}
 	if err := s.deviceDao.Create(&device); err != nil {
 		logger.Logger.Errorf("登记接入设备失败, err: %v", err)
@@ -217,6 +224,16 @@ func (s *Service) DeviceUpdate(actor service.Actor, req DeviceUpdateRequest) ser
 			return service.FailF(constant.CodeEasytierBadRequest, "备注不超过 200 个字符")
 		}
 		device.Remark = strings.TrimSpace(*req.Remark)
+	}
+	if req.Group != nil {
+		g := strings.TrimSpace(*req.Group)
+		if g != easytier.GroupDefault && g != easytier.GroupAdmin {
+			return service.FailF(constant.CodeEasytierBadRequest, "网络组只能是 default（默认网络组）或 admin（管理员网络组）")
+		}
+		if device.IsAdmin && g != easytier.GroupAdmin {
+			return service.FailF(constant.CodeEasytierBadRequest, "管理员设备必须属于管理员网络组，请先把管理员设备转移到其他设备")
+		}
+		device.Group = g
 	}
 	if req.Enabled != nil {
 		if !*req.Enabled && device.IsAdmin {
@@ -272,6 +289,7 @@ func (s *Service) DeviceTransferAdmin(actor service.Actor, req DeviceIDRequest) 
 		return service.Fail(constant.CodeEasytierDBError)
 	}
 	device.IsAdmin = true
+	device.Group = easytier.GroupAdmin // 管理员设备恒属管理员网络组（原管理员已在 ClearAdmin 里降回默认组）
 	device.Enabled = true
 	if err := s.deviceDao.Update(device); err != nil {
 		logger.Logger.Errorf("转移管理员设备失败, err: %v", err)
@@ -296,6 +314,7 @@ type ClientConfigData struct {
 	VirtualSubnet     string `json:"virtualSubnet"`
 	DeviceVirtualIP   string `json:"deviceVirtualIP,omitempty"`
 	DeviceName        string `json:"deviceName,omitempty"`
+	Group             string `json:"group,omitempty"` // 设备所属网络组 default/admin
 	IsAdminDevice     bool   `json:"isAdminDevice"`
 	MgmtPort          int    `json:"mgmtPort"`
 	MgmtAccessible    bool   `json:"mgmtAccessible"` // 该设备能否经隧道访问管理面板
@@ -329,6 +348,7 @@ func (s *Service) ClientConfig(deviceID int) service.Result {
 		EffectiveTCPPorts: easytier.PortsString(effTCP),
 		EffectiveUDPPorts: easytier.PortsString(effUDP),
 	}
+	data.Group = easytier.GroupDefault
 	if deviceID > 0 {
 		device, err := s.deviceDao.GetByID(deviceID)
 		if err != nil {
@@ -340,7 +360,14 @@ func (s *Service) ClientConfig(deviceID int) service.Result {
 		}
 		data.DeviceVirtualIP = device.VirtualIP
 		data.DeviceName = device.Name
+		data.Group = easytier.EffectiveGroupOf(easytier.Device{IsAdmin: device.IsAdmin, Group: device.Group})
 		data.IsAdminDevice = device.IsAdmin
+		// 有效端口按该设备所属网络组（管理口始终雕刻；管理员设备另行靠管理口专属规则访问管理口）
+		if data.Group == easytier.GroupAdmin {
+			gTCP, gUDP := cfg.EffectiveAdminPorts()
+			data.EffectiveTCPPorts = easytier.PortsString(gTCP)
+			data.EffectiveUDPPorts = easytier.PortsString(gUDP)
+		}
 		admin := cfg.AdminDevice()
 		data.MgmtAccessible = admin != nil && admin.VirtualIP == device.VirtualIP
 	}

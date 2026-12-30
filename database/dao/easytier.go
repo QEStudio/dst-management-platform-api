@@ -27,12 +27,14 @@ func (d *EasytierSettingDAO) initDefault() {
 		setting := models.EasytierSetting{
 			Enabled: true,
 			// 接入端口初值取启动时环境 SERVER_PORT（面板设置保存后以库里的为准，优先于环境）
-			ListenPort:  easytier.DefaultListenPortFromEnv(),
-			VirtualIP:   easytier.DefaultVirtualIP,
-			NetworkName: easytier.DefaultNetworkName,
-			TCPPorts:    easytier.DefaultTCPPorts,
-			UDPPorts:    easytier.DefaultUDPPorts,
-			RpcPortal:   easytier.DefaultRPCPortal,
+			ListenPort:    easytier.DefaultListenPortFromEnv(),
+			VirtualIP:     easytier.DefaultVirtualIP,
+			NetworkName:   easytier.DefaultNetworkName,
+			TCPPorts:      easytier.DefaultTCPPorts,
+			UDPPorts:      easytier.DefaultUDPPorts,
+			AdminTCPPorts: easytier.DefaultAdminTCPPorts,
+			AdminUDPPorts: easytier.DefaultAdminUDPPorts,
+			RpcPortal:     easytier.DefaultRPCPortal,
 		}
 		if err := d.db.Create(&setting).Error; err != nil {
 			panic("数据库初始化失败: " + err.Error())
@@ -58,7 +60,10 @@ type EasytierDeviceDAO struct {
 }
 
 func NewEasytierDeviceDAO(db *gorm.DB) *EasytierDeviceDAO {
-	return &EasytierDeviceDAO{BaseDAO: *NewBaseDAO[models.EasytierDevice](db)}
+	d := &EasytierDeviceDAO{BaseDAO: *NewBaseDAO[models.EasytierDevice](db)}
+	// 构造时顺手对齐管理员设备的组别（单行更新，失败不阻启动：渲染层另有归一化兜底）
+	_ = d.NormalizeAdminGroup()
+	return d
 }
 
 // List 按虚拟 IP 顺序列出全部设备
@@ -93,8 +98,21 @@ func (d *EasytierDeviceDAO) CountDevices() (int64, error) {
 	return d.Count(nil)
 }
 
-// ClearAdmin 把所有设备的管理员标记清掉（转移管理员时用）
+// ClearAdmin 把现任管理员设备的管理员标记清掉并降回默认网络组（转移管理员时用）；
+// 其他仅靠组别归属管理员组的普通设备不受影响。
 func (d *EasytierDeviceDAO) ClearAdmin() error {
 	return d.db.Model(&models.EasytierDevice{}).Where("is_admin = ?", true).
-		Update("is_admin", false).Error
+		Updates(map[string]interface{}{
+			"is_admin":   false,
+			"group_name": models.EasytierGroupDefault,
+		}).Error
+}
+
+// NormalizeAdminGroup 修正管理员设备的组别归属（管理员设备恒属管理员网络组）。
+// 仅在管理员标记与组别不一致时更新；不做历史数据迁移，存量管理员设备在
+// 渲染层同样按管理员组处理（easytier.EffectiveGroupOf）。
+func (d *EasytierDeviceDAO) NormalizeAdminGroup() error {
+	return d.db.Model(&models.EasytierDevice{}).
+		Where("is_admin = ? AND (group_name IS NULL OR group_name <> ?)", true, models.EasytierGroupAdmin).
+		Update("group_name", models.EasytierGroupAdmin).Error
 }
