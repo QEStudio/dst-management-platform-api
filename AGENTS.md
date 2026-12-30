@@ -2,6 +2,8 @@
 
 本文档适用于整个仓库。若子目录中存在更具体的 `AGENTS.md`，以离目标文件最近的说明为准。
 
+> **本地 fork 提示**：本仓库是面向 Simpfun 容器运行环境的第三方定制版（非 DMP 原仓库）。本地分支、提交流程与上游同步纪律见 [`custom/AGENT.md`](custom/AGENT.md)；定制代码只放在 `custom` 分支，`master` 是上游镜像，禁止直接修改；`origin` 是 `QEStudio/dst-management-platform-api`，上游是 `miracleEverywhere/dst-management-platform-api`。
+
 ## 项目概览
 
 DMP（Don't Starve Together Management Platform）是一个饥荒联机版服务器管理平台。本仓库包含 Go 后端，以及由独立前端仓库构建后嵌入二进制的静态资源；同一份代码另有一个精简版入口（`cmd/dmp-lite`），其前端以磁盘目录分发。
