@@ -2,6 +2,7 @@
 
 > 给后续在本仓库工作的 agent 看的操作手册：**如何加功能，同时保证上游更新能低冲突同步。**
 > 代码分层、错误码、i18n、lite 独立性等硬约束以根目录 `AGENTS.md` 为准，本文只补充「本地 fork 的分支与同步纪律」。
+> 本 fork 的 `README.md` 顶部已说明：本仓库不是 DMP 原仓库，是基于上游的第三方定制版面板，面向 Simpfun 容器运行环境；定制代码只落在 `custom` 分支。
 > 功能清单与模块细节见同目录 `README.md`。
 
 ## 0. 先读什么（每次任务开始）
@@ -18,7 +19,7 @@
 | `upstream` 远端 | 官方原仓库 `miracleEverywhere/dst-management-platform-api`。只 `fetch`，**禁止 push** |
 | `origin` 远端 | 本项目的 fork：`https://github.com/QEStudio/dst-management-platform-api.git`。只推送 `custom` 或用户的 feature 分支；禁止向 `upstream` 推送 |
 | `master` | 上游纯镜像。**禁止在其上写任何自有代码/提交**，只能 `git merge --ff-only upstream/master` 快进 |
-| `custom` | 本地定制的集成分支。所有自有改动最终落在这里 |
+| `custom` | 本地定制的集成分支（已推送 `origin/custom` 并设置跟踪）。所有自有改动最终落在这里；GitHub 仓库默认分支应设为 `custom` |
 | `feature/<name>` | 每个新功能从 `custom` 切出，完成后 merge 回 `custom`。一个功能一个分支，不要把多个无关功能攒在一个分支 |
 | `custom-backup-*` | 同步脚本自动生成的备份分支，不要删除，除非用户明确要求 |
 
@@ -112,6 +113,8 @@ git switch custom
 | 仅文档/脚本 | `bash -n custom/*.sh` + `./custom/status.sh` 足迹无新增 `M` |
 
 - 仓库没有 `_test.go`，不要为普通改动新增测试文件（见根目录 `.agents/skills/no-test`）。
+- **不要移除或改写 `README.md` 顶部的定制版声明**（非原仓库、基于上游、面向 Simpfun 容器运行环境）；可以补充，但不要删除原有声明和上游链接。
+- 本仓库 `origin` 是 `QEStudio/dst-management-platform-api`，不是上游；除非用户明确要求，不要改写或删除 `README.md` 以外的上游说明性内容。
 - 沙箱构建若因 Go 缓存失败，用 `GOCACHE=/tmp/gocache` 重试。
 - 交付时简要列出：改了什么、用哪个分支、跑了哪些验证、哪些未验证及原因。
 
