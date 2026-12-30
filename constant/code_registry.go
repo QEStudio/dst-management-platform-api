@@ -237,6 +237,17 @@ var Registry = []Entry{
 	{Code: 10093, Const: "CodeDiagnosisVerifyFail", Module: "diagnosis", TextKey: "diagnosis verify fail", Level: LevelWarn, Hint: "动作已执行但复检未通过。重新诊断，确认是否需要人工介入。"},
 	{Code: 10094, Const: "CodeDiagnosisDBError", Module: "diagnosis", TextKey: "database error", Level: LevelFatal, Hint: "数据库读写失败。检查数据目录磁盘空间与文件权限。"},
 	{Code: 10095, Const: "CodeDiagnosisInternalError", Module: "diagnosis", TextKey: "diagnosis internal error", Level: LevelFatal, Hint: "诊断协程内部异常（panic）被兜底终止。查看 logs/runtime.log 中的调用栈，按提示重新发起诊断。"},
+	// easytier
+	{Code: 11001, Const: "CodeEasytierBadRequest", Module: "easytier", TextKey: "easytier bad request: %s", Level: LevelWarn, Hint: "EasyTier 设置或设备参数不合法（空端口列表、RPC 端口出现在放行列表、禁用管理员设备等）。按错误信息修正；注意端口列表不能为空，空表示放行全部端口。"},
+	{Code: 11041, Const: "CodeEasytierDeviceNotFound", Module: "easytier", TextKey: "easytier device not found", Level: LevelWarn, Hint: "要操作的设备不在接入设备登记表里。先在设备列表确认设备 ID，或重新登记该设备。"},
+	{Code: 11061, Const: "CodeEasytierCoreNotFound", Module: "easytier", TextKey: "easytier core not found: %s", Level: LevelWarn, Hint: "找不到 easytier-core 二进制。把官方 v2.7.2 二进制放到 DMP 可执行文件同级的 easytier/bin 或 server/bin，或在设置里填 CorePath / 用命令行 -easytier-core 指定。"},
+	{Code: 11062, Const: "CodeEasytierNotRunning", Module: "easytier", TextKey: "easytier not running", Level: LevelWarn, Hint: "easytier-core 没有在运行。先在面板或用启动服务器按钮拉起（或确认面板启动参数 -no-easytier 没被加上）。"},
+	{Code: 11063, Const: "CodeEasytierStartFail", Module: "easytier", TextKey: "easytier start fail: %s", Level: LevelFatal, Hint: "easytier-core 启动失败。查看数据目录 easytier/easytier.log 与日志报错；常见原因：接入端口被占用、配置校验未过、核心二进制缺失。"},
+	{Code: 11064, Const: "CodeEasytierStopFail", Module: "easytier", TextKey: "easytier stop fail: %s", Level: LevelFatal, Hint: "easytier-core 停止超时或信号发送失败。查看 easytier/easytier.log；必要时手工结束进程后在面板重新启动。"},
+	{Code: 11065, Const: "CodeEasytierConfigInvalid", Module: "easytier", TextKey: "easytier config invalid: %s", Level: LevelWarn, Hint: "渲染后的配置未通过 easytier-core --check-config。自带报错文本里有具体行；先修正设置再启动。常见：虚拟 IP 非法、放行端口与接入端口冲突。"},
+	{Code: 11066, Const: "CodeEasytierCliFail", Module: "easytier", TextKey: "easytier cli fail: %s", Level: LevelFatal, Hint: "easytier-cli 调用失败（对等列表、ACL 统计等）。确认核心在跑且 RPC 回环口可达；easytier-cli 应与 easytier-core 同目录。"},
+	{Code: 11067, Const: "CodeEasytierApplyACLFail", Module: "easytier", TextKey: "easytier apply acl fail: %s", Level: LevelFatal, Hint: "ACL 热更新失败（acl set / whitelist set-udp）。确认核心在跑且配置文件未被 CLI 置为只读；重新渲染配置并重启核心可恢复。"},
+	{Code: 11091, Const: "CodeEasytierDBError", Module: "easytier", TextKey: "database error", Level: LevelFatal, Hint: "EasyTier 设置或设备表读写失败。检查数据目录权限与磁盘空间，查看 logs/runtime.log。"},
 }
 
 var codeIndex = func() map[int]Entry {

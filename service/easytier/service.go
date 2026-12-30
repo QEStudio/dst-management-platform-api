@@ -1,0 +1,167 @@
+// Package easytier 是 EasyTier 模块的业务层：设置、接入设备、进程控制与 ACL 热更新。
+// 只依赖 service.Result / dao / easytier 核心包，不出现 gin 与 HTTP 细节。
+package easytier
+
+import (
+	"fmt"
+	"strings"
+
+	"dst-management-platform-api/constant"
+	"dst-management-platform-api/database/dao"
+	"dst-management-platform-api/database/models"
+	"dst-management-platform-api/easytier"
+	"dst-management-platform-api/logger"
+	"dst-management-platform-api/service"
+)
+
+// Service EasyTier 模块业务实现
+type Service struct {
+	settingDao *dao.EasytierSettingDAO
+	deviceDao  *dao.EasytierDeviceDAO
+	mgr        *easytier.Manager
+	mgmtPort   int // DMP 自身监听端口（-bind），管理口内置防火墙的雕刻对象
+}
+
+// New 创建 Service（Manager 内部构造，运行时目录由 run.go 按 dbpath 传入）
+func New(settingDao *dao.EasytierSettingDAO, deviceDao *dao.EasytierDeviceDAO, runtimeDir, coreOverride, cliOverride string, mgmtPort int) *Service {
+	return &Service{
+		settingDao: settingDao,
+		deviceDao:  deviceDao,
+		mgr:        easytier.NewManager(runtimeDir, coreOverride, cliOverride),
+		mgmtPort:   mgmtPort,
+	}
+}
+
+// Shutdown 面板退出时停掉 easytier-core（run.go 里 defer 调用，与 API 的 Stop 区分）
+func (s *Service) Shutdown() {
+	if err := s.mgr.Stop(); err != nil {
+		logger.Logger.Errorf("面板退出时停止 easytier-core 失败, err: %v", err)
+	}
+}
+
+// Autostart 面板启动时按设置拉起服务器。设置未启用直接返回 nil；
+// 拉起失败由调用方记 Warn 后继续起面板（组网是附加能力，不拖垮管理面板）。
+func (s *Service) Autostart() error {
+	setting, err := s.settingDao.Get()
+	if err != nil {
+		return fmt.Errorf("读取 EasyTier 设置失败: %w", err)
+	}
+	if !setting.Enabled {
+		return nil
+	}
+	cfg, err := s.buildConfig(setting)
+	if err != nil {
+		return err
+	}
+	if err := s.mgr.Start(cfg); err != nil {
+		return err
+	}
+	logger.Logger.Infof("EasyTier 服务器随面板启动: 虚拟IP=%s 接入 udp://0.0.0.0:%d 网络=%s", cfg.VirtualIP, cfg.ListenPort, cfg.NetworkName)
+	return nil
+}
+
+// loadSetting 读单行设置，失败转 DB 错误结果
+func (s *Service) loadSetting() (*models.EasytierSetting, service.Result, bool) {
+	setting, err := s.settingDao.Get()
+	if err != nil {
+		logger.Logger.Errorf("读取 EasyTier 设置失败, err: %v", err)
+		return nil, service.Fail(constant.CodeEasytierDBError), false
+	}
+	return setting, service.Result{}, true
+}
+
+// buildConfig 把库里的设置 + 密钥 + 设备登记拼成渲染输入
+func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config, error) {
+	secret, err := s.mgr.EnsureSecret()
+	if err != nil {
+		return easytier.Config{}, err
+	}
+	tcpPorts, err := easytier.ParsePorts(setting.TCPPorts)
+	if err != nil {
+		return easytier.Config{}, fmt.Errorf("TCP 放行端口不合法: %w", err)
+	}
+	udpPorts, err := easytier.ParsePorts(setting.UDPPorts)
+	if err != nil {
+		return easytier.Config{}, fmt.Errorf("UDP 放行端口不合法: %w", err)
+	}
+	devices, err := s.deviceDao.List()
+	if err != nil {
+		return easytier.Config{}, fmt.Errorf("读取接入设备失败: %w", err)
+	}
+	cfg := easytier.Config{
+		Settings: easytier.Settings{
+			Enabled:     setting.Enabled,
+			ListenPort:  setting.ListenPort,
+			VirtualIP:   setting.VirtualIP,
+			NetworkName: setting.NetworkName,
+			TCPPorts:    tcpPorts,
+			UDPPorts:    udpPorts,
+			CorePath:    setting.CorePath,
+			RpcPortal:   setting.RpcPortal,
+		},
+		NetworkSecret: secret,
+		MgmtPort:      s.mgmtPort,
+	}
+	for _, d := range devices {
+		cfg.Devices = append(cfg.Devices, easytier.Device{
+			Name: d.Name, VirtualIP: d.VirtualIP, IsAdmin: d.IsAdmin, Enabled: d.Enabled,
+		})
+	}
+	return cfg, nil
+}
+
+// applyACL 把当前设置+设备渲染成 ACL 文件并热更新运行中的核心（端口/设备变更后调用）。
+// 核心未运行返回 NotRunning 结果，由调用方决定是否把失败暴露给前端。
+func (s *Service) applyACL() service.Result {
+	if !s.mgr.Running() {
+		return service.Fail(constant.CodeEasytierNotRunning)
+	}
+	setting, res, ok := s.loadSetting()
+	if !ok {
+		return res
+	}
+	cfg, err := s.buildConfig(setting)
+	if err != nil {
+		logger.Logger.Errorf("渲染 EasyTier ACL 前置数据失败, err: %v", err)
+		return service.FailF(constant.CodeEasytierApplyACLFail, err.Error())
+	}
+	aclFile, err := s.mgr.WriteACLFile(cfg)
+	if err != nil {
+		logger.Logger.Errorf("写入 ACL 文件失败, err: %v", err)
+		return service.FailF(constant.CodeEasytierApplyACLFail, err.Error())
+	}
+	_, effUDP := cfg.EffectivePorts()
+	cli, err := s.mgr.Cli()
+	if err != nil {
+		logger.Logger.Errorf("定位 easytier-cli 失败, err: %v", err)
+		return service.FailF(constant.CodeEasytierApplyACLFail, err.Error())
+	}
+	// cli 的 RPC 地址跟随启动时记录的地址；为与设置一致，显式对齐到设置里的回环口
+	cli.Portal = cfg.RpcPortal
+	if err := cli.ApplyACL(aclFile, effUDP); err != nil {
+		logger.Logger.Errorf("热更新 ACL 失败, err: %v", err)
+		return service.FailF(constant.CodeEasytierApplyACLFail, err.Error())
+	}
+	return service.Success(nil)
+}
+
+// applyACLIfRunning 设备变更后的统一收尾：运行中就热更新；未运行则等下次启动按新渲染生效。
+func (s *Service) applyACLIfRunning() service.Result {
+	if !s.mgr.Running() {
+		return service.Success(nil)
+	}
+	return s.applyACL()
+}
+
+// classifyStartErr 把 Manager.Start 的错误归类到错误码。
+func classifyStartErr(err error) service.Result {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "找不到 easytier-core"), strings.Contains(msg, "路径不可执行"):
+		return service.FailF(constant.CodeEasytierCoreNotFound, msg)
+	case strings.Contains(msg, "--check-config"):
+		return service.FailF(constant.CodeEasytierConfigInvalid, msg)
+	default:
+		return service.FailF(constant.CodeEasytierStartFail, msg)
+	}
+}

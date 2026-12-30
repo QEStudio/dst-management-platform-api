@@ -5,6 +5,7 @@ import (
 	"dst-management-platform-api/app/cloud"
 	"dst-management-platform-api/app/dashboard"
 	"dst-management-platform-api/app/diagnosis"
+	"dst-management-platform-api/app/easytier"
 	"dst-management-platform-api/app/logs"
 	"dst-management-platform-api/app/mod"
 	"dst-management-platform-api/app/platform"
@@ -23,6 +24,7 @@ import (
 	cloudsvc "dst-management-platform-api/service/cloud"
 	dashboardsvc "dst-management-platform-api/service/dashboard"
 	diagnosissvc "dst-management-platform-api/service/diagnosis"
+	easytierSvcPkg "dst-management-platform-api/service/easytier"
 	logssvc "dst-management-platform-api/service/logs"
 	modsvc "dst-management-platform-api/service/mod"
 	platformsvc "dst-management-platform-api/service/platform"
@@ -34,7 +36,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
 	"runtime"
+	"syscall"
 
 	"github.com/gin-contrib/gzip"
 	ginPprof "github.com/gin-contrib/pprof"
@@ -92,6 +98,8 @@ func run() {
 	cloudLinkDao := dao.NewCloudLinkDAO(db.DB)
 	cloudFavoriteMapDao := dao.NewCloudFavoriteMapDAO(db.DB)
 	diagnosisDao := dao.NewDiagnosisDAO(db.DB)
+	easytierSettingDao := dao.NewEasytierSettingDAO(db.DB)
+	easytierDeviceDao := dao.NewEasytierDeviceDAO(db.DB)
 
 	// 初始化缓存
 	cache.InitCache()
@@ -187,6 +195,28 @@ func run() {
 
 	diagnosisSvc := diagnosissvc.New(userDao, roomDao, worldDao, roomSettingDao, systemDao, globalSettingDao, diagnosisDao, modSvc, aiManager)
 	diagnosis.NewHandler(diagnosisSvc).RegisterRoutes(r)
+
+	// EasyTier 服务器集成：独立模块，运行时目录在数据目录 easytier/ 下，不动根目录 server/。
+	// 管理口内置防火墙以本进程监听端口（bindPort）为雕刻对象，只放行第一个注册的设备。
+	easytierSvc := easytierSvcPkg.New(easytierSettingDao, easytierDeviceDao, filepath.Join(dbPath, "easytier"), easytierCore, easytierCli, bindPort)
+	easytier.NewHandler(easytierSvc).RegisterRoutes(r)
+	if !noEasytier {
+		// 面板启动即拉起 easytier-core；失败只记 Warn 不拖垮面板，退出时由 defer 停掉子进程
+		if err := easytierSvc.Autostart(); err != nil {
+			logger.Logger.Warnf("EasyTier 服务器未启动（不影响管理面板）: %v", err)
+		}
+		defer easytierSvc.Shutdown()
+		// SIGTERM/SIGINT 不走 defer：显式停掉 easytier-core 再退出，避免留下孤儿进程占住接入端口。
+		// 自更新走 syscall.Exec 换镜像不经信号，靠 easytier.pidfile 在新进程里接管旧核心。
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+		go func() {
+			<-sigCh
+			easytierSvc.Shutdown()
+			logger.Sync()
+			os.Exit(0)
+		}()
+	}
 
 	r.Use(static.ServeEmbed("dist", embedFS.Dist))
 

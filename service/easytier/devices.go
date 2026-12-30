@@ -1,0 +1,348 @@
+package easytier
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"dst-management-platform-api/constant"
+	"dst-management-platform-api/database/models"
+	"dst-management-platform-api/easytier"
+	"dst-management-platform-api/logger"
+	"dst-management-platform-api/service"
+
+	"gorm.io/gorm"
+)
+
+// DeviceView 设备展示模型：登记信息 + 实时对等状态
+type DeviceView struct {
+	models.EasytierDevice
+	Online      bool   `json:"online"`
+	Hostname    string `json:"hostname,omitempty"`
+	TunnelProto string `json:"tunnelProto,omitempty"`
+}
+
+// DeviceListData 设备列表响应：登记设备 + 已连上但未登记的对等节点（便于识别陌生接入）
+type DeviceListData struct {
+	Devices           []DeviceView    `json:"devices"`
+	UnregisteredPeers []easytier.Peer `json:"unregisteredPeers"`
+	Running           bool            `json:"running"`
+}
+
+// DeviceCreateRequest 登记设备入参；VirtualIP 留空自动分配网段内下一个空闲地址
+type DeviceCreateRequest struct {
+	Name      string `json:"name"`
+	Remark    string `json:"remark"`
+	VirtualIP string `json:"virtualIP"`
+}
+
+// DeviceUpdateRequest 编辑设备入参（指针字段表示不改该项）
+type DeviceUpdateRequest struct {
+	ID      int     `json:"id"`
+	Name    *string `json:"name"`
+	Remark  *string `json:"remark"`
+	Enabled *bool   `json:"enabled"`
+}
+
+// DeviceIDRequest 只带设备 ID 的入参（删除 / 转移管理员 / 连接参数）
+type DeviceIDRequest struct {
+	ID int `json:"id"`
+}
+
+func validDeviceName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 32 {
+		return fmt.Errorf("设备名长度须为 1-32 个字符")
+	}
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return fmt.Errorf("设备名只允许字母、数字、中文与 -_. 字符")
+	}
+	return nil
+}
+
+// DevicesList 列出设备并与实时 peer 列表合并；顺带节流更新 LastSeenAt。
+func (s *Service) DevicesList() service.Result {
+	devices, err := s.deviceDao.List()
+	if err != nil {
+		logger.Logger.Errorf("读取接入设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	setting, _, _ := s.loadSetting()
+
+	peersByIP := map[string]easytier.Peer{}
+	running := s.mgr.Running()
+	if running {
+		if cli, err := s.mgr.Cli(); err == nil {
+			if peers, err := cli.Peers(); err == nil {
+				for _, p := range peers {
+					peersByIP[p.IPv4] = p
+				}
+			} else {
+				logger.Logger.Warnf("读取 easytier peer 列表失败, err: %v", err)
+			}
+		}
+	}
+
+	views := make([]DeviceView, 0, len(devices))
+	now := time.Now()
+	for _, d := range devices {
+		view := DeviceView{EasytierDevice: d}
+		if p, ok := peersByIP[d.VirtualIP]; ok {
+			view.Online = true
+			view.Hostname = p.Hostname
+			view.TunnelProto = p.TunnelProto
+			// GET 顺带记最近在线时间，60 秒内不重复写库
+			if d.LastSeenAt == nil || now.Sub(*d.LastSeenAt) > time.Minute {
+				seen := now
+				d.LastSeenAt = &seen
+				if err := s.deviceDao.Update(&d); err != nil {
+					logger.Logger.Warnf("更新设备最近在线时间失败, err: %v", err)
+				} else {
+					view.LastSeenAt = &seen
+				}
+			}
+		}
+		views = append(views, view)
+	}
+
+	// 已连上但没登记的对等节点单独列出（排查陌生接入 / 先看到设备再补登记）
+	unregistered := []easytier.Peer{}
+	registered := map[string]bool{}
+	for _, d := range devices {
+		registered[d.VirtualIP] = true
+	}
+	for ip, p := range peersByIP {
+		if setting != nil && ip == setting.VirtualIP {
+			continue // 服务器自身
+		}
+		if !registered[ip] {
+			unregistered = append(unregistered, p)
+		}
+	}
+
+	return service.Success(DeviceListData{Devices: views, UnregisteredPeers: unregistered, Running: running})
+}
+
+// DeviceCreate 登记一台接入设备并自动分配虚拟 IP；登记表里第一个设备即管理员设备。
+func (s *Service) DeviceCreate(actor service.Actor, req DeviceCreateRequest) service.Result {
+	if err := validDeviceName(req.Name); err != nil {
+		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+	}
+	remark := strings.TrimSpace(req.Remark)
+	if utf8.RuneCountInString(remark) > 200 {
+		return service.FailF(constant.CodeEasytierBadRequest, "备注不超过 200 个字符")
+	}
+	setting, res, ok := s.loadSetting()
+	if !ok {
+		return res
+	}
+	subnet, err := easytier.SubnetOf(setting.VirtualIP)
+	if err != nil {
+		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+	}
+	used, err := s.deviceDao.UsedIPs()
+	if err != nil {
+		logger.Logger.Errorf("读取已占用虚拟 IP 失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	used[setting.VirtualIP] = true
+
+	virtualIP := strings.TrimSpace(req.VirtualIP)
+	if virtualIP != "" {
+		ip := net.ParseIP(virtualIP)
+		if ip == nil || ip.To4() == nil {
+			return service.FailF(constant.CodeEasytierBadRequest, "指定的虚拟 IP 不合法")
+		}
+		virtualIP = ip.To4().String()
+		// 必须在同一 /24 且不是网络/广播地址、未被占用
+		prefix := subnet[:strings.LastIndex(subnet, ".")+1]
+		if !strings.HasPrefix(virtualIP, prefix) || strings.HasSuffix(virtualIP, ".0") || strings.HasSuffix(virtualIP, ".255") {
+			return service.FailF(constant.CodeEasytierBadRequest, "指定的虚拟 IP 不在服务器虚拟网段内")
+		}
+		if used[virtualIP] {
+			return service.FailF(constant.CodeEasytierBadRequest, "指定的虚拟 IP 已被占用")
+		}
+	} else {
+		virtualIP, err = easytier.NextFreeIP(setting.VirtualIP, used)
+		if err != nil {
+			return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+		}
+	}
+
+	count, err := s.deviceDao.CountDevices()
+	if err != nil {
+		logger.Logger.Errorf("统计接入设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	device := models.EasytierDevice{
+		Name: strings.TrimSpace(req.Name), VirtualIP: virtualIP,
+		IsAdmin: count == 0, Enabled: true, Remark: remark,
+	}
+	if err := s.deviceDao.Create(&device); err != nil {
+		logger.Logger.Errorf("登记接入设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	if res := s.applyACLIfRunning(); res.Code != 200 {
+		logger.Logger.Errorf("登记设备后热更新 ACL 失败（设备已落库，下次启动生效）, api: %s", actor.Path)
+		return res
+	}
+	return service.Msg("easytier device created", DeviceView{EasytierDevice: device})
+}
+
+// DeviceUpdate 改名 / 备注 / 启停。管理员设备不能禁用：先转移管理员再禁用。
+func (s *Service) DeviceUpdate(actor service.Actor, req DeviceUpdateRequest) service.Result {
+	device, err := s.deviceDao.GetByID(req.ID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return service.Fail(constant.CodeEasytierDeviceNotFound)
+		}
+		logger.Logger.Errorf("读取接入设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	if req.Name != nil {
+		if err := validDeviceName(*req.Name); err != nil {
+			return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+		}
+		device.Name = strings.TrimSpace(*req.Name)
+	}
+	if req.Remark != nil {
+		if utf8.RuneCountInString(*req.Remark) > 200 {
+			return service.FailF(constant.CodeEasytierBadRequest, "备注不超过 200 个字符")
+		}
+		device.Remark = strings.TrimSpace(*req.Remark)
+	}
+	if req.Enabled != nil {
+		if !*req.Enabled && device.IsAdmin {
+			return service.FailF(constant.CodeEasytierBadRequest, "管理员设备不能禁用，请先把管理员设备转移到其他设备")
+		}
+		device.Enabled = *req.Enabled
+	}
+	if err := s.deviceDao.Update(device); err != nil {
+		logger.Logger.Errorf("更新接入设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	if res := s.applyACLIfRunning(); res.Code != 200 {
+		return res
+	}
+	return service.Msg("easytier device updated", DeviceView{EasytierDevice: *device})
+}
+
+// DeviceDelete 删除登记。管理员设备不能直接删：先转移管理员。
+func (s *Service) DeviceDelete(actor service.Actor, req DeviceIDRequest) service.Result {
+	device, err := s.deviceDao.GetByID(req.ID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return service.Fail(constant.CodeEasytierDeviceNotFound)
+		}
+		logger.Logger.Errorf("读取接入设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	if device.IsAdmin {
+		return service.FailF(constant.CodeEasytierBadRequest, "管理员设备不能删除，请先把管理员设备转移到其他设备")
+	}
+	if err := s.deviceDao.Delete(device); err != nil {
+		logger.Logger.Errorf("删除接入设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	if res := s.applyACLIfRunning(); res.Code != 200 {
+		return res
+	}
+	return service.Msg("easytier device deleted", nil)
+}
+
+// DeviceTransferAdmin 把唯一的管理口访问资格转移到目标设备（目标同时被启用）。
+func (s *Service) DeviceTransferAdmin(actor service.Actor, req DeviceIDRequest) service.Result {
+	device, err := s.deviceDao.GetByID(req.ID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return service.Fail(constant.CodeEasytierDeviceNotFound)
+		}
+		logger.Logger.Errorf("读取接入设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	if err := s.deviceDao.ClearAdmin(); err != nil {
+		logger.Logger.Errorf("清理管理员设备标记失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	device.IsAdmin = true
+	device.Enabled = true
+	if err := s.deviceDao.Update(device); err != nil {
+		logger.Logger.Errorf("转移管理员设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	logger.Logger.Infof("EasyTier 管理员设备已转移, api: %s, username: %s, device: %d(%s)", actor.Path, actor.Username, device.ID, device.VirtualIP)
+	if res := s.applyACLIfRunning(); res.Code != 200 {
+		return res
+	}
+	return service.Msg("easytier admin transferred", DeviceView{EasytierDevice: *device})
+}
+
+// ClientConfig 返回某台设备的连接参数卡片（仅管理员可看，含网络密钥）。
+// 服务端侧的 IP/端口/网络名/密钥与客户端配置一一对应；公网地址面板无法得知，
+// 给出占位形式由管理员填服务器公网 IP 或域名。
+type ClientConfigData struct {
+	NetworkName       string `json:"networkName"`
+	NetworkSecret     string `json:"networkSecret"`
+	ListenPort        int    `json:"listenPort"`
+	PeerAddress       string `json:"peerAddress"`
+	ServerVirtualIP   string `json:"serverVirtualIP"`
+	VirtualSubnet     string `json:"virtualSubnet"`
+	DeviceVirtualIP   string `json:"deviceVirtualIP,omitempty"`
+	DeviceName        string `json:"deviceName,omitempty"`
+	IsAdminDevice     bool   `json:"isAdminDevice"`
+	MgmtPort          int    `json:"mgmtPort"`
+	MgmtAccessible    bool   `json:"mgmtAccessible"` // 该设备能否经隧道访问管理面板
+	EffectiveTCPPorts string `json:"effectiveTcpPorts"`
+	EffectiveUDPPorts string `json:"effectiveUdpPorts"`
+	ServerNoTun       bool   `json:"serverNoTun"` // 恒 true：服务器无 TUN（客户端不受此项约束）
+}
+
+func (s *Service) ClientConfig(deviceID int) service.Result {
+	setting, res, ok := s.loadSetting()
+	if !ok {
+		return res
+	}
+	secret, err := s.mgr.EnsureSecret()
+	if err != nil {
+		return service.FailF(constant.CodeEasytierConfigInvalid, err.Error())
+	}
+	cfg, err := s.buildConfig(setting)
+	if err != nil {
+		return service.FailF(constant.CodeEasytierConfigInvalid, err.Error())
+	}
+	effTCP, effUDP := cfg.EffectivePorts()
+	subnet, _ := easytier.SubnetOf(setting.VirtualIP)
+
+	data := ClientConfigData{
+		NetworkName: setting.NetworkName, NetworkSecret: secret,
+		ListenPort:      setting.ListenPort,
+		PeerAddress:     fmt.Sprintf("udp://<服务器公网IP或域名>:%d", setting.ListenPort),
+		ServerVirtualIP: setting.VirtualIP, VirtualSubnet: subnet,
+		MgmtPort: s.mgmtPort, ServerNoTun: true,
+		EffectiveTCPPorts: easytier.PortsString(effTCP),
+		EffectiveUDPPorts: easytier.PortsString(effUDP),
+	}
+	if deviceID > 0 {
+		device, err := s.deviceDao.GetByID(deviceID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return service.Fail(constant.CodeEasytierDeviceNotFound)
+			}
+			logger.Logger.Errorf("读取接入设备失败, err: %v", err)
+			return service.Fail(constant.CodeEasytierDBError)
+		}
+		data.DeviceVirtualIP = device.VirtualIP
+		data.DeviceName = device.Name
+		data.IsAdminDevice = device.IsAdmin
+		admin := cfg.AdminDevice()
+		data.MgmtAccessible = admin != nil && admin.VirtualIP == device.VirtualIP
+	}
+	return service.Success(data)
+}

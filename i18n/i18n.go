@@ -135,6 +135,7 @@ var codeTables = map[string]*BaseI18n{
 	"player":    &Player.BaseI18n,
 	"cloud":     &Cloud.BaseI18n,
 	"diagnosis": &Diagnosis.BaseI18n,
+	"easytier":  &Easytier.BaseI18n,
 }
 
 // I18n 全局的message，由各个app中的子i18n调用
