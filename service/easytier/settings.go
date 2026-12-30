@@ -198,6 +198,8 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 
 	// 设置已落库：先刷新管理员接入信息文件（停机改设置时文件内容同样保持最新）
 	s.writeAdminJoinFile()
+	// 接入端口/启停变更时同步同端口订阅服务的 TCP 监听（与核心进程启停相互独立）
+	s.syncSubscribeServer()
 	if s.mgr.Running() {
 		restart := secretChanged ||
 			old.ListenPort != newSetting.ListenPort ||

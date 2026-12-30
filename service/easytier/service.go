@@ -1,10 +1,13 @@
 // Package easytier 是 EasyTier 模块的业务层：设置、接入设备、进程控制与 ACL 热更新。
-// 只依赖 service.Result / dao / easytier 核心包，不出现 gin 与 HTTP 细节。
+// 只依赖 service.Result / dao / easytier 核心包，不出现 gin；同端口订阅服务
+// 例外地直接使用 net/http 标准库（见 subscribe_server.go），不引入框架细节。
 package easytier
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 
 	"dst-management-platform-api/constant"
 	"dst-management-platform-api/database/dao"
@@ -21,6 +24,10 @@ type Service struct {
 	groupDao   *dao.EasytierGroupDAO
 	mgr        *easytier.Manager
 	mgmtPort   int // DMP 自身监听端口（-bind），管理口内置防火墙的雕刻对象
+
+	subMu   sync.Mutex // 同端口订阅服务状态锁
+	subSrv  *http.Server
+	subPort int // 同端口订阅服务当前 TCP 端口，0 表示未另起监听（走面板主端口）
 }
 
 // New 创建 Service（Manager 内部构造，运行时目录由 run.go 按 dbpath 传入）
@@ -36,6 +43,7 @@ func New(settingDao *dao.EasytierSettingDAO, deviceDao *dao.EasytierDeviceDAO, g
 
 // Shutdown 面板退出时停掉 easytier-core（run.go 里 defer 调用，与 API 的 Stop 区分）
 func (s *Service) Shutdown() {
+	s.stopSubscribeServer()
 	if err := s.mgr.Stop(); err != nil {
 		logger.Logger.Errorf("面板退出时停止 easytier-core 失败, err: %v", err)
 	}
@@ -59,6 +67,7 @@ func (s *Service) Autostart() error {
 		return err
 	}
 	logger.Logger.Infof("EasyTier 服务器随面板启动: 虚拟IP=%s 接入 udp://0.0.0.0:%d 网络=%s", cfg.VirtualIP, cfg.ListenPort, cfg.NetworkName)
+	s.syncSubscribeServer()
 	return nil
 }
 

@@ -1,11 +1,10 @@
 package easytier
 
 import (
+	"strconv"
+
 	"dst-management-platform-api/middleware"
 	easytiersvc "dst-management-platform-api/service/easytier"
-	"net"
-	"strconv"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -85,16 +84,7 @@ func (h *Handler) subscribeLinkPost(c *gin.Context) {
 // subscribeGet 公开订阅下发（无登录，token 即凭证）：返回该设备的 client.toml。
 // 拨入主机优先取 ?peer=，未传时用请求 Host 的主机名（玩家点链接时看到的正是面板地址）。
 func (h *Handler) subscribeGet(c *gin.Context) {
-	peer := strings.TrimSpace(c.Query("peer"))
-	if peer == "" {
-		peer = c.Request.Host
-		if host, _, err := net.SplitHostPort(peer); err == nil {
-			peer = host
-		}
-	}
-	if strings.Contains(peer, ":") && !strings.HasPrefix(peer, "[") {
-		peer = "[" + peer + "]" // IPv6 字面量进 URI 需中括号
-	}
+	peer := easytiersvc.PeerHostFrom(c.Query("peer"), c.Request.Host)
 	toml, status := h.svc.SubscribeConfig(c.Param("token"), peer)
 	if status != 200 {
 		c.String(status, "订阅链接无效或已失效")
