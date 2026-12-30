@@ -44,11 +44,12 @@ type SettingsView struct {
 	CoreFound              bool   `json:"coreFound"`
 	HasSecret              bool   `json:"hasSecret"`
 	RuntimeDir             string `json:"runtimeDir"`
+	AdminJoinFile          string `json:"adminJoinFile"`        // 管理员接入信息文件（数据目录 easytier/admin-join.txt）
 	ListenPortEnvDefault   int    `json:"listenPortEnvDefault"` // 环境 SERVER_PORT 派生的初值（面板里存过的 listenPort 优先于它）
 }
 
 func (s *Service) toView(setting *models.EasytierSetting) SettingsView {
-	view := SettingsView{EasytierSetting: *setting, NoTun: true, MgmtPort: s.mgmtPort, RuntimeDir: s.mgr.RuntimeDir(), ListenPortEnvDefault: easytier.DefaultListenPortFromEnv()}
+	view := SettingsView{EasytierSetting: *setting, NoTun: true, MgmtPort: s.mgmtPort, RuntimeDir: s.mgr.RuntimeDir(), AdminJoinFile: s.mgr.AdminJoinFile(), ListenPortEnvDefault: easytier.DefaultListenPortFromEnv()}
 	if subnet, err := easytier.SubnetOf(setting.VirtualIP); err == nil {
 		view.VirtualSubnet = subnet
 	}
@@ -182,6 +183,8 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 		}
 	}
 
+	// 设置已落库：先刷新管理员接入信息文件（停机改设置时文件内容同样保持最新）
+	s.writeAdminJoinFile()
 	if s.mgr.Running() {
 		restart := secretChanged ||
 			old.ListenPort != newSetting.ListenPort ||

@@ -159,11 +159,29 @@ func (s *Service) applyACL() service.Result {
 }
 
 // applyACLIfRunning 设备变更后的统一收尾：运行中就热更新；未运行则等下次启动按新渲染生效。
+// 不论核心是否在跑，都先刷新管理员接入信息文件（admin-join.txt）。
 func (s *Service) applyACLIfRunning() service.Result {
 	if !s.mgr.Running() {
+		s.writeAdminJoinFile()
 		return service.Success(nil)
 	}
 	return s.applyACL()
+}
+
+// writeAdminJoinFile 按库内当前设置+设备刷新管理员接入信息文件（失败仅记日志，不阻业务流程）。
+func (s *Service) writeAdminJoinFile() {
+	setting, _, ok := s.loadSetting()
+	if !ok {
+		return
+	}
+	cfg, err := s.buildConfig(setting)
+	if err != nil {
+		logger.Logger.Warnf("刷新管理员接入信息文件前置数据失败, err: %v", err)
+		return
+	}
+	if _, err := s.mgr.WriteAdminJoinInfo(cfg); err != nil {
+		logger.Logger.Warnf("刷新管理员接入信息文件失败, err: %v", err)
+	}
 }
 
 // firstNonEmpty 返回第一个非空（去空白后）字符串，全空返回空串。

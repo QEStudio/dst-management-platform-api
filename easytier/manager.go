@@ -59,6 +59,10 @@ func (m *Manager) LogFile() string    { return filepath.Join(m.runtimeDir, "easy
 func (m *Manager) SecretFile() string { return filepath.Join(m.runtimeDir, ".secret") }
 func (m *Manager) PidFile() string    { return filepath.Join(m.runtimeDir, "easytier.pid") }
 
+// AdminJoinFile 管理员接入信息文件（数据目录 easytier/admin-join.txt）：面板自动打印，
+// 管理员据此接入组网并经隧道访问管理面板；含网络密钥，权限 0600。
+func (m *Manager) AdminJoinFile() string { return filepath.Join(m.runtimeDir, "admin-join.txt") }
+
 // tryAdoptLocked 尝试接管 pidfile 记录的旧核心进程：自更新用 syscall.Exec 原地换镜像、
 // 或面板被 SIGKILL 时，子进程核心会继续跑而新进程对它一无所知；接管后状态与启停都以
 // 这个真实进程为准，避免端口冲突再拉一个冲突进程。调用方须持有 m.mu。
@@ -343,6 +347,10 @@ func (m *Manager) Start(cfg Config) error {
 	if err := writeSecretFile(cfgPath, rendered); err != nil {
 		return fmt.Errorf("写入 EasyTier 配置失败: %w", err)
 	}
+	// 管理员接入信息文件顺手刷新（失败不阻启动：核心配置本身已落盘）
+	if _, err := m.WriteAdminJoinInfo(cfg); err != nil {
+		logger.Logger.Warnf("写入管理员接入信息文件失败, err: %v", err)
+	}
 	// 先做语法/语义校验，校验不过不拉进程、直接把官方报错带回来
 	check := exec.Command(core, "--check-config", "--config-file", cfgPath)
 	if out, err := check.CombinedOutput(); err != nil {
@@ -499,6 +507,23 @@ func (m *Manager) WriteACLFile(cfg Config) (string, error) {
 	path := m.ACLFile()
 	if err := writeSecretFile(path, acl); err != nil {
 		return "", fmt.Errorf("写入 ACL 文件失败: %w", err)
+	}
+	// ACL 热更新时一并刷新管理员接入信息（设备增删/转移、组别或端口变更都经此路）
+	if _, err := m.WriteAdminJoinInfo(cfg); err != nil {
+		logger.Logger.Warnf("写入管理员接入信息文件失败, err: %v", err)
+	}
+	return path, nil
+}
+
+// WriteAdminJoinInfo 把管理员接入信息渲染并写入 admin-join.txt（0600），返回文件路径。
+// 核心未运行时也可写（设置/设备落库后调用），保证文件内容始终跟当前设置为准。
+func (m *Manager) WriteAdminJoinInfo(cfg Config) (string, error) {
+	if err := os.MkdirAll(m.runtimeDir, 0700); err != nil {
+		return "", fmt.Errorf("创建 EasyTier 运行时目录失败: %w", err)
+	}
+	path := m.AdminJoinFile()
+	if err := writeSecretFile(path, RenderAdminJoinInfo(cfg)); err != nil {
+		return "", fmt.Errorf("写入管理员接入信息文件失败: %w", err)
 	}
 	return path, nil
 }
