@@ -80,6 +80,18 @@ func (d *EasytierDeviceDAO) GetByID(id int) (*models.EasytierDevice, error) {
 	return &device, err
 }
 
+// GetBySubscribeToken 按订阅令牌查设备（订阅链接免登录拉取配置用，token 为空不命中）
+func (d *EasytierDeviceDAO) GetBySubscribeToken(token string) (*models.EasytierDevice, error) {
+	var device models.EasytierDevice
+	err := d.db.Where("subscribe_token = ?", token).First(&device).Error
+	return &device, err
+}
+
+// SetSubscribeToken 写入/轮换设备订阅令牌
+func (d *EasytierDeviceDAO) SetSubscribeToken(id int, token string) error {
+	return d.db.Model(&models.EasytierDevice{}).Where("id = ?", id).Update("subscribe_token", token).Error
+}
+
 // UsedIPs 返回已占用的虚拟 IP 集合（含服务器 IP 由调用方补）
 func (d *EasytierDeviceDAO) UsedIPs() (map[string]bool, error) {
 	devices, err := d.List()

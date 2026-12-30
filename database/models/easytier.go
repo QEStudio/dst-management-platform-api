@@ -62,16 +62,19 @@ func (EasytierSetting) TableName() string {
 // 有独立放行端口并在 ACL 里按设备 IP 隔离；Enabled=false 的设备在 ACL 里
 // 被最高优先级整机 DROP。
 type EasytierDevice struct {
-	ID         int        `gorm:"primaryKey;not null;column:id" json:"id"`
-	Name       string     `gorm:"column:name" json:"name"`
-	VirtualIP  string     `gorm:"column:virtual_ip;uniqueIndex" json:"virtualIP"`
-	IsAdmin    bool       `gorm:"column:is_admin;default:false" json:"isAdmin"`
-	Group      string     `gorm:"column:group_name;default:default" json:"group"` // 网络组 default/admin
-	Enabled    bool       `gorm:"column:enabled;default:true" json:"enabled"`
-	Remark     string     `gorm:"column:remark" json:"remark"`
-	LastSeenAt *time.Time `gorm:"column:last_seen_at" json:"lastSeenAt"`
-	CreatedAt  time.Time  `gorm:"column:created_at" json:"createdAt"`
-	UpdatedAt  time.Time  `gorm:"column:updated_at" json:"updatedAt"`
+	ID        int    `gorm:"primaryKey;not null;column:id" json:"id"`
+	Name      string `gorm:"column:name" json:"name"`
+	VirtualIP string `gorm:"column:virtual_ip;uniqueIndex" json:"virtualIP"`
+	IsAdmin   bool   `gorm:"column:is_admin;default:false" json:"isAdmin"`
+	Group     string `gorm:"column:group_name;default:default" json:"group"` // 网络组 default/admin
+	Enabled   bool   `gorm:"column:enabled;default:true" json:"enabled"`
+	Remark    string `gorm:"column:remark" json:"remark"`
+	// SubscribeToken 订阅令牌：凭此 token 可经 /v3/easytier/subscribe/<token> 拉取
+	// 本设备的 client.toml（免面板登录，token 即凭证）；空表示未生成，json 不外泄
+	SubscribeToken string     `gorm:"column:subscribe_token;uniqueIndex" json:"-"`
+	LastSeenAt     *time.Time `gorm:"column:last_seen_at" json:"lastSeenAt"`
+	CreatedAt      time.Time  `gorm:"column:created_at" json:"createdAt"`
+	UpdatedAt      time.Time  `gorm:"column:updated_at" json:"updatedAt"`
 }
 
 func (EasytierDevice) TableName() string {
