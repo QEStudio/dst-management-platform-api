@@ -19,11 +19,16 @@ import (
 )
 
 // DeviceView 设备展示模型：登记信息 + 实时对等状态
+// RxBytes/TxBytes/LatMs 为 easytier-cli peer list 的原文计数（人类可读串），
+// 按单台设备粒度；组粒度的端口命中数看 /acl/stats。
 type DeviceView struct {
 	models.EasytierDevice
 	Online      bool   `json:"online"`
 	Hostname    string `json:"hostname,omitempty"`
 	TunnelProto string `json:"tunnelProto,omitempty"`
+	RxBytes     string `json:"rxBytes,omitempty"`
+	TxBytes     string `json:"txBytes,omitempty"`
+	LatMs       string `json:"latMs,omitempty"`
 }
 
 // DeviceListData 设备列表响应：登记设备 + 已连上但未登记的对等节点（便于识别陌生接入）
@@ -101,6 +106,9 @@ func (s *Service) DevicesList() service.Result {
 			view.Online = true
 			view.Hostname = p.Hostname
 			view.TunnelProto = p.TunnelProto
+			view.RxBytes = p.RxBytes
+			view.TxBytes = p.TxBytes
+			view.LatMs = p.LatMs
 			// GET 顺带记最近在线时间，60 秒内不重复写库
 			if d.LastSeenAt == nil || now.Sub(*d.LastSeenAt) > time.Minute {
 				seen := now
@@ -184,7 +192,17 @@ func (s *Service) DeviceCreate(actor service.Actor, req DeviceCreateRequest) ser
 		logger.Logger.Errorf("统计接入设备失败, err: %v", err)
 		return service.Fail(constant.CodeEasytierDBError)
 	}
-	group := easytier.NormalizeGroup(req.Group)
+	group := strings.TrimSpace(req.Group)
+	if group == "" {
+		group = easytier.GroupDefault
+	}
+	if err := s.ensureGroups(setting); err != nil {
+		logger.Logger.Errorf("初始化 EasyTier 网络组失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	if !s.groupExists(group) {
+		return service.FailF(constant.CodeEasytierBadRequest, "网络组不存在，请先在网络组卡片里新建该组")
+	}
 	if count == 0 {
 		group = easytier.GroupAdmin // 第一个登记的设备是管理员设备，恒属管理员网络组
 	}
@@ -227,8 +245,16 @@ func (s *Service) DeviceUpdate(actor service.Actor, req DeviceUpdateRequest) ser
 	}
 	if req.Group != nil {
 		g := strings.TrimSpace(*req.Group)
-		if g != easytier.GroupDefault && g != easytier.GroupAdmin {
-			return service.FailF(constant.CodeEasytierBadRequest, "网络组只能是 default（默认网络组）或 admin（管理员网络组）")
+		setting, res, ok := s.loadSetting()
+		if !ok {
+			return res
+		}
+		if err := s.ensureGroups(setting); err != nil {
+			logger.Logger.Errorf("初始化 EasyTier 网络组失败, err: %v", err)
+			return service.Fail(constant.CodeEasytierDBError)
+		}
+		if !s.groupExists(g) {
+			return service.FailF(constant.CodeEasytierBadRequest, "网络组不存在，请先在网络组卡片里新建该组")
 		}
 		if device.IsAdmin && g != easytier.GroupAdmin {
 			return service.FailF(constant.CodeEasytierBadRequest, "管理员设备必须属于管理员网络组，请先把管理员设备转移到其他设备")
@@ -363,11 +389,9 @@ func (s *Service) ClientConfig(deviceID int) service.Result {
 		data.Group = easytier.EffectiveGroupOf(easytier.Device{IsAdmin: device.IsAdmin, Group: device.Group})
 		data.IsAdminDevice = device.IsAdmin
 		// 有效端口按该设备所属网络组（管理口始终雕刻；管理员设备另行靠管理口专属规则访问管理口）
-		if data.Group == easytier.GroupAdmin {
-			gTCP, gUDP := cfg.EffectiveAdminPorts()
-			data.EffectiveTCPPorts = easytier.PortsString(gTCP)
-			data.EffectiveUDPPorts = easytier.PortsString(gUDP)
-		}
+		gTCP, gUDP := cfg.EffectiveGroupPorts(data.Group)
+		data.EffectiveTCPPorts = easytier.PortsString(gTCP)
+		data.EffectiveUDPPorts = easytier.PortsString(gUDP)
 		admin := cfg.AdminDevice()
 		data.MgmtAccessible = admin != nil && admin.VirtualIP == device.VirtualIP
 	}

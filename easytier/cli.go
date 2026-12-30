@@ -96,3 +96,67 @@ func (c *Cli) ACLStats() (json.RawMessage, error) {
 	}
 	return raw, nil
 }
+
+// ACLRuleStat 是 acl stats 里一条规则的命中统计视图（按网络组规则聚合，
+// 不是按单台设备拆分；单台设备的流量看 peer list 的 rx/tx）。
+type ACLRuleStat struct {
+	Name     string   `json:"name"`
+	Priority int      `json:"priority"`
+	Protocol string   `json:"protocol"`
+	Ports    []string `json:"ports,omitempty"`
+	Action   string   `json:"action"`
+	Packets  int64    `json:"packets"`
+	Bytes    int64    `json:"bytes"`
+}
+
+type aclStatsOutput struct {
+	Rules []struct {
+		Rule struct {
+			Name     string   `json:"name"`
+			Priority int      `json:"priority"`
+			Protocol string   `json:"protocol"`
+			Ports    []string `json:"ports"`
+			Action   string   `json:"action"`
+		} `json:"rule"`
+		Stat struct {
+			PacketCount string `json:"packet_count"`
+			ByteCount   string `json:"byte_count"`
+		} `json:"stat"`
+	} `json:"rules"`
+}
+
+// ACLStatsParsed 解析 acl stats 为结构化列表（计数为字符串数字，解析失败按 0）。
+func (c *Cli) ACLStatsParsed() ([]ACLRuleStat, error) {
+	out, err := c.run("acl", "stats")
+	if err != nil {
+		return nil, err
+	}
+	var parsed aclStatsOutput
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		return nil, fmt.Errorf("解析 acl stats 输出失败: %w", err)
+	}
+	stats := make([]ACLRuleStat, 0, len(parsed.Rules))
+	for _, r := range parsed.Rules {
+		stats = append(stats, ACLRuleStat{
+			Name:     r.Rule.Name,
+			Priority: r.Rule.Priority,
+			Protocol: r.Rule.Protocol,
+			Ports:    r.Rule.Ports,
+			Action:   r.Rule.Action,
+			Packets:  parseStatCount(r.Stat.PacketCount),
+			Bytes:    parseStatCount(r.Stat.ByteCount),
+		})
+	}
+	return stats, nil
+}
+
+func parseStatCount(s string) int64 {
+	var n int64
+	for _, ch := range s {
+		if ch < '0' || ch > '9' {
+			continue
+		}
+		n = n*10 + int64(ch-'0')
+	}
+	return n
+}

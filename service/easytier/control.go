@@ -93,7 +93,15 @@ func (s *Service) Peers(actor service.Actor) service.Result {
 	return service.Success(peers)
 }
 
-// ACLStats 透传 acl stats 原始 JSON（含每条规则命中统计；DROP 计数增长即拦截生效）
+// ACLStatsView ACL 命中统计响应：按网络组规则聚合的端口流量计数
+// （组规则名含组名，面板据此展示“哪个组在访问哪些端口、命中多少”；
+// 单台设备流量在设备表的 rx/tx 里）。
+type ACLStatsView struct {
+	Running bool                   `json:"running"`
+	Rules   []easytier.ACLRuleStat `json:"rules"`
+}
+
+// ACLStats 返回 acl stats 的结构化命中统计（DROP 规则计数增长即拦截生效）
 func (s *Service) ACLStats(actor service.Actor) service.Result {
 	if !s.mgr.Running() {
 		return service.Fail(constant.CodeEasytierNotRunning)
@@ -102,12 +110,12 @@ func (s *Service) ACLStats(actor service.Actor) service.Result {
 	if err != nil {
 		return service.FailF(constant.CodeEasytierCliFail, err.Error())
 	}
-	stats, err := cli.ACLStats()
+	rules, err := cli.ACLStatsParsed()
 	if err != nil {
 		logger.Logger.Errorf("读取 acl stats 失败, api: %s, err: %v", actor.Path, err)
 		return service.FailF(constant.CodeEasytierCliFail, err.Error())
 	}
-	return service.Success(stats)
+	return service.Success(ACLStatsView{Running: true, Rules: rules})
 }
 
 // ApplyACL 手动把当前设置+设备重新渲染并热更新（不重启、不掉隧道）

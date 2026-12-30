@@ -240,6 +240,10 @@ var Registry = []Entry{
 	// easytier
 	{Code: 11001, Const: "CodeEasytierBadRequest", Module: "easytier", TextKey: "easytier bad request: %s", Level: LevelWarn, Hint: "EasyTier 设置或设备参数不合法（空端口列表、RPC 端口出现在放行列表、禁用管理员设备等）。按错误信息修正；注意端口列表不能为空，空表示放行全部端口。"},
 	{Code: 11041, Const: "CodeEasytierDeviceNotFound", Module: "easytier", TextKey: "easytier device not found", Level: LevelWarn, Hint: "要操作的设备不在接入设备登记表里。先在设备列表确认设备 ID，或重新登记该设备。"},
+	{Code: 11042, Const: "CodeEasytierGroupNotFound", Module: "easytier", TextKey: "easytier group not found", Level: LevelWarn, Hint: "要操作的网络组不在组表里。先在网络组卡片确认组名，或新建该组后再操作。"},
+	{Code: 11043, Const: "CodeEasytierGroupExists", Module: "easytier", TextKey: "easytier group already exists", Level: LevelWarn, Hint: "网络组名已存在或与保留名（default/admin）冲突。换个组名再试，保留名是内置组不能重复新建。"},
+	{Code: 11044, Const: "CodeEasytierGroupBuiltin", Module: "easytier", TextKey: "easytier builtin group protected", Level: LevelWarn, Hint: "内置网络组（default/admin）受保护：不可删除、不可改名，只能编辑端口放行列表。"},
+	{Code: 11045, Const: "CodeEasytierGroupHasDevices", Module: "easytier", TextKey: "easytier group has devices: %s", Level: LevelWarn, Hint: "该网络组里还有登记设备，删除被拒绝。先在设备表把成员改到其他网络组（或删除设备），再删除空组。"},
 	{Code: 11061, Const: "CodeEasytierCoreNotFound", Module: "easytier", TextKey: "easytier core not found: %s", Level: LevelWarn, Hint: "找不到 easytier-core 二进制。把官方 v2.7.2 二进制放到 DMP 可执行文件同级的 easytier/bin 或 server/bin，或在设置里填 CorePath / 用命令行 -easytier-core 指定。"},
 	{Code: 11062, Const: "CodeEasytierNotRunning", Module: "easytier", TextKey: "easytier not running", Level: LevelWarn, Hint: "easytier-core 没有在运行。先在面板或用启动服务器按钮拉起（或确认面板启动参数 -no-easytier 没被加上）。"},
 	{Code: 11063, Const: "CodeEasytierStartFail", Module: "easytier", TextKey: "easytier start fail: %s", Level: LevelFatal, Hint: "easytier-core 启动失败。查看数据目录 easytier/easytier.log 与日志报错；常见原因：接入端口被占用、配置校验未过、核心二进制缺失。"},

@@ -228,14 +228,18 @@ const (
 	CodeDiagnosisInternalError      = 10095
 
 	// EasyTier 模块
-	CodeEasytierBadRequest     = 11001
-	CodeEasytierDeviceNotFound = 11041
-	CodeEasytierCoreNotFound   = 11061
-	CodeEasytierNotRunning     = 11062
-	CodeEasytierStartFail      = 11063
-	CodeEasytierStopFail       = 11064
-	CodeEasytierConfigInvalid  = 11065
-	CodeEasytierCliFail        = 11066
-	CodeEasytierApplyACLFail   = 11067
-	CodeEasytierDBError        = 11091
+	CodeEasytierBadRequest      = 11001
+	CodeEasytierDeviceNotFound  = 11041
+	CodeEasytierGroupNotFound   = 11042
+	CodeEasytierGroupExists     = 11043
+	CodeEasytierGroupBuiltin    = 11044
+	CodeEasytierGroupHasDevices = 11045
+	CodeEasytierCoreNotFound    = 11061
+	CodeEasytierNotRunning      = 11062
+	CodeEasytierStartFail       = 11063
+	CodeEasytierStopFail        = 11064
+	CodeEasytierConfigInvalid   = 11065
+	CodeEasytierCliFail         = 11066
+	CodeEasytierApplyACLFail    = 11067
+	CodeEasytierDBError         = 11091
 )

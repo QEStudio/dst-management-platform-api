@@ -18,15 +18,17 @@ import (
 type Service struct {
 	settingDao *dao.EasytierSettingDAO
 	deviceDao  *dao.EasytierDeviceDAO
+	groupDao   *dao.EasytierGroupDAO
 	mgr        *easytier.Manager
 	mgmtPort   int // DMP 自身监听端口（-bind），管理口内置防火墙的雕刻对象
 }
 
 // New 创建 Service（Manager 内部构造，运行时目录由 run.go 按 dbpath 传入）
-func New(settingDao *dao.EasytierSettingDAO, deviceDao *dao.EasytierDeviceDAO, runtimeDir, coreOverride, cliOverride string, mgmtPort int) *Service {
+func New(settingDao *dao.EasytierSettingDAO, deviceDao *dao.EasytierDeviceDAO, groupDao *dao.EasytierGroupDAO, runtimeDir, coreOverride, cliOverride string, mgmtPort int) *Service {
 	return &Service{
 		settingDao: settingDao,
 		deviceDao:  deviceDao,
+		groupDao:   groupDao,
 		mgr:        easytier.NewManager(runtimeDir, coreOverride, cliOverride),
 		mgmtPort:   mgmtPort,
 	}
@@ -97,6 +99,10 @@ func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config,
 	if err != nil {
 		return easytier.Config{}, fmt.Errorf("读取接入设备失败: %w", err)
 	}
+	groups, err := s.loadGroups(setting)
+	if err != nil {
+		return easytier.Config{}, fmt.Errorf("读取网络组失败: %w", err)
+	}
 	cfg := easytier.Config{
 		Settings: easytier.Settings{
 			Enabled:       setting.Enabled,
@@ -112,6 +118,7 @@ func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config,
 		},
 		NetworkSecret: secret,
 		MgmtPort:      s.mgmtPort,
+		Groups:        groups,
 	}
 	for _, d := range devices {
 		cfg.Devices = append(cfg.Devices, easytier.Device{

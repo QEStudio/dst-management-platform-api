@@ -100,6 +100,7 @@ func run() {
 	diagnosisDao := dao.NewDiagnosisDAO(db.DB)
 	easytierSettingDao := dao.NewEasytierSettingDAO(db.DB)
 	easytierDeviceDao := dao.NewEasytierDeviceDAO(db.DB)
+	easytierGroupDao := dao.NewEasytierGroupDAO(db.DB)
 
 	// 初始化缓存
 	cache.InitCache()
@@ -198,7 +199,7 @@ func run() {
 
 	// EasyTier 服务器集成：独立模块，运行时目录在数据目录 easytier/ 下，不动根目录 server/。
 	// 管理口内置防火墙以本进程监听端口（bindPort）为雕刻对象，只放行第一个注册的设备。
-	easytierSvc := easytierSvcPkg.New(easytierSettingDao, easytierDeviceDao, filepath.Join(dbPath, "easytier"), easytierCore, easytierCli, bindPort)
+	easytierSvc := easytierSvcPkg.New(easytierSettingDao, easytierDeviceDao, easytierGroupDao, filepath.Join(dbPath, "easytier"), easytierCore, easytierCli, bindPort)
 	easytier.NewHandler(easytierSvc).RegisterRoutes(r)
 	if !noEasytier {
 		// 面板启动即拉起 easytier-core；失败只记 Warn 不拖垮面板，退出时由 defer 停掉子进程

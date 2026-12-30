@@ -2,11 +2,32 @@ package models
 
 import "time"
 
-// 网络组常量（与 easytier 核心包保持一致，落库值只认这两个）
+// 网络组常量（与 easytier 核心包保持一致）：default/admin 是内置组（不可删改名），
+// 其余组为面板里自建的自定义网络组，名字自由（小写字母开头）。
 const (
 	EasytierGroupDefault = "default"
 	EasytierGroupAdmin   = "admin"
 )
+
+// EasytierGroup 是一个网络组：组名 + 本组放行端口（TCP/UDP 各一份，
+// 逗号分隔的端口/范围字符串，与 easytier_settings 的端口列同格式）。
+// 设备按 group_name 归组，只能访问本组端口；内置组 default/admin 各自的
+// 端口列与 easytier_settings 的历史列互为镜像（service 层双向同步），
+// 老库首启时从 setting 列种子化生成两行内置组。
+type EasytierGroup struct {
+	ID        int       `gorm:"primaryKey;not null;column:id" json:"id"`
+	Name      string    `gorm:"column:name;uniqueIndex" json:"name"`
+	TCPPorts  string    `gorm:"column:tcp_ports;default:22,80,443,8080" json:"tcpPorts"`
+	UDPPorts  string    `gorm:"column:udp_ports;default:53" json:"udpPorts"`
+	Builtin   bool      `gorm:"column:builtin;default:false" json:"builtin"` // 内置组：不可删、不可改名
+	SortOrder int       `gorm:"column:sort_order;default:0" json:"sortOrder"`
+	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
+	UpdatedAt time.Time `gorm:"column:updated_at" json:"updatedAt"`
+}
+
+func (EasytierGroup) TableName() string {
+	return "easytier_groups"
+}
 
 // EasytierSetting 是 EasyTier Hub 服务器的单行设置（全表只保留一行，DAO 初始化时补默认值）。
 // 网络密钥不在库里：单独存放在数据目录 easytier/.secret（0600），与 server/start.sh 一致。

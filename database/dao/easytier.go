@@ -116,3 +116,46 @@ func (d *EasytierDeviceDAO) NormalizeAdminGroup() error {
 		Where("is_admin = ? AND (group_name IS NULL OR group_name <> ?)", true, models.EasytierGroupAdmin).
 		Update("group_name", models.EasytierGroupAdmin).Error
 }
+
+// EasytierGroupDAO 管理 easytier_groups 网络组表（内置 default/admin + 自定义组）。
+type EasytierGroupDAO struct {
+	BaseDAO[models.EasytierGroup]
+}
+
+func NewEasytierGroupDAO(db *gorm.DB) *EasytierGroupDAO {
+	return &EasytierGroupDAO{BaseDAO: *NewBaseDAO[models.EasytierGroup](db)}
+}
+
+// List 按 sort_order/id 列出全部网络组
+func (d *EasytierGroupDAO) List() ([]models.EasytierGroup, error) {
+	groups := []models.EasytierGroup{}
+	err := d.db.Order("sort_order asc, id asc").Find(&groups).Error
+	return groups, err
+}
+
+// GetByName 按组名取网络组，不存在返回 gorm.ErrRecordNotFound
+func (d *EasytierGroupDAO) GetByName(name string) (*models.EasytierGroup, error) {
+	var group models.EasytierGroup
+	err := d.db.Where("name = ?", name).First(&group).Error
+	return &group, err
+}
+
+// Count 按组名统计成员设备数（删除网络组前的引用保护）
+func (d *EasytierGroupDAO) CountMembers(name string) (int64, error) {
+	var count int64
+	err := d.db.Model(&models.EasytierDevice{}).Where("group_name = ?", name).Count(&count).Error
+	return count, err
+}
+
+// MemberNames 返回组内成员设备名（按虚拟 IP 顺序）
+func (d *EasytierGroupDAO) MemberNames(name string) ([]string, error) {
+	names := []string{}
+	err := d.db.Model(&models.EasytierDevice{}).Where("group_name = ?", name).Order("virtual_ip asc").Pluck("name", &names).Error
+	return names, err
+}
+
+// RenameMembers 改组名时把成员设备的 group_name 一并迁移（调用方需在事务里调用才有原子性，
+// 当前 d.db 已是带事务的连接时行为同样成立）
+func (d *EasytierGroupDAO) RenameMembers(oldName, newName string) error {
+	return d.db.Model(&models.EasytierDevice{}).Where("group_name = ?", oldName).Update("group_name", newName).Error
+}

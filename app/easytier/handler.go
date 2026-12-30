@@ -78,3 +78,25 @@ func (h *Handler) clientConfigGet(c *gin.Context) {
 	deviceID, _ := strconv.Atoi(c.Query("deviceId"))
 	message.Respond(c, h.svc.ClientConfig(deviceID))
 }
+
+func (h *Handler) groupsGet(c *gin.Context) {
+	message.Respond(c, h.svc.GroupsList())
+}
+
+func (h *Handler) groupCreatePost(c *gin.Context) {
+	var req easytiersvc.GroupCreateRequest
+	_ = c.ShouldBindJSON(&req)
+	message.Respond(c, h.svc.GroupCreate(middleware.Actor(c), req))
+}
+
+func (h *Handler) groupUpdatePost(c *gin.Context) {
+	var req easytiersvc.GroupUpdateRequest
+	_ = c.ShouldBindJSON(&req)
+	message.Respond(c, h.svc.GroupUpdate(middleware.Actor(c), req))
+}
+
+func (h *Handler) groupDeletePost(c *gin.Context) {
+	var req easytiersvc.GroupByNameRequest
+	_ = c.ShouldBindJSON(&req)
+	message.Respond(c, h.svc.GroupDelete(middleware.Actor(c), req))
+}

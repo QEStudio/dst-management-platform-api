@@ -12,8 +12,9 @@ import (
 )
 
 // SettingsRequest 设置更新入参（字符串端口列表，沿用 server/start.sh 的 ET_TCP_PORTS 形式）。
-// TCPPorts/UDPPorts 是默认网络组的放行端口，AdminTCPPorts/AdminUDPPorts 是管理员网络组的；
-// 管理员组留空按默认组兜底（兼容旧版前端）。
+// TCPPorts/UDPPorts/AdminTCPPorts/AdminUDPPorts 是内置网络组端口的历史镜像列（组表为
+// 当前真相）：非空才更新对应内置组，留空保持不变（新版前端的组端口在网络组弹窗里改，
+// 不再经本接口下发；保留字段兼容旧版前端整表提交）。
 // NetworkSecret 非空才改（只写不回读）：改网络密码会让已接入客户端失效，须同步更新客户端。
 type SettingsRequest struct {
 	Enabled       bool   `json:"enabled"`
@@ -95,19 +96,20 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 	if !ok {
 		return res
 	}
-	tcpPorts, err := easytier.ParsePorts(req.TCPPorts)
+	// 组端口经网络组接口维护；本接口的端口字段非空才覆盖（留空保持库内原值）
+	tcpPorts, err := easytier.ParsePorts(firstNonEmpty(req.TCPPorts, old.TCPPorts))
 	if err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
-	udpPorts, err := easytier.ParsePorts(req.UDPPorts)
+	udpPorts, err := easytier.ParsePorts(firstNonEmpty(req.UDPPorts, old.UDPPorts))
 	if err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
-	adminTCPPorts, err := easytier.ParsePorts(firstNonEmpty(req.AdminTCPPorts, req.TCPPorts))
+	adminTCPPorts, err := easytier.ParsePorts(firstNonEmpty(req.AdminTCPPorts, old.AdminTCPPorts, old.TCPPorts))
 	if err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
-	adminUDPPorts, err := easytier.ParsePorts(firstNonEmpty(req.AdminUDPPorts, req.UDPPorts))
+	adminUDPPorts, err := easytier.ParsePorts(firstNonEmpty(req.AdminUDPPorts, old.AdminUDPPorts, old.UDPPorts))
 	if err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
@@ -181,6 +183,17 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 		if rebuilt, err := s.buildConfig(&newSetting); err == nil {
 			cfg = rebuilt
 		}
+	}
+
+	// 内置组端口与设置历史列互为镜像：落库后把本次端口同步进组表，再按组表重建渲染输入
+	if err := s.mirrorBuiltinGroups(&newSetting); err != nil {
+		logger.Logger.Errorf("同步内置网络组端口失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	if rebuilt, err := s.buildConfig(&newSetting); err != nil {
+		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+	} else {
+		cfg = rebuilt
 	}
 
 	// 设置已落库：先刷新管理员接入信息文件（停机改设置时文件内容同样保持最新）

@@ -68,6 +68,7 @@ var AllTables = []any{
 	&models.DiagnosisActionRecord{},
 	&models.EasytierSetting{},
 	&models.EasytierDevice{},
+	&models.EasytierGroup{},
 }
 
 func AutoMigrate() {
