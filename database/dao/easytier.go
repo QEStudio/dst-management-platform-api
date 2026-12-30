@@ -159,3 +159,10 @@ func (d *EasytierGroupDAO) MemberNames(name string) ([]string, error) {
 func (d *EasytierGroupDAO) RenameMembers(oldName, newName string) error {
 	return d.db.Model(&models.EasytierDevice{}).Where("group_name = ?", oldName).Update("group_name", newName).Error
 }
+
+// GetByRoomID 取房间托管网络组（room_id 匹配），不存在返回 gorm.ErrRecordNotFound
+func (d *EasytierGroupDAO) GetByRoomID(roomID int) (*models.EasytierGroup, error) {
+	var group models.EasytierGroup
+	err := d.db.Where("room_id = ?", roomID).First(&group).Error
+	return &group, err
+}

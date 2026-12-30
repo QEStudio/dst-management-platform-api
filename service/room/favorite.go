@@ -290,6 +290,9 @@ func (s *Service) FavoriteApply(actor service.Actor, id, gameNameInput string) s
 
 	processJobs(game, room.ID, setting)
 
+	// EasyTier：收藏套用建房同样为该房间建专属网络组并开放世界端口
+	s.syncEasytierRoomGroup(room.ID)
+
 	if !actor.IsAdmin() {
 		if err = s.addRoomToUser(actor.Username, strconv.Itoa(room.ID)); err != nil {
 			logger.Logger.Errorf("更新用户房间权限失败, err: %v", err)

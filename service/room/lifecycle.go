@@ -276,5 +276,8 @@ func (s *Service) Delete(actor service.Actor, roomID int) service.Result {
 		}
 	}
 
+	// EasyTier：房间已删除，移除其专属网络组（组内设备迁回默认组）
+	s.removeEasytierRoomGroup(roomID)
+
 	return service.Msg("delete success", nil)
 }

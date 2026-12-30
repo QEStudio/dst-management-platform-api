@@ -125,6 +125,9 @@ func (s *Service) Create(actor service.Actor, reqForm XRoomTotalInfo) service.Re
 		}
 	}
 
+	// EasyTier：为该房间建专属网络组并开放其世界端口（失败只记 Warn）
+	s.syncEasytierRoomGroup(room.ID)
+
 	webhook.Snd.Send(webhook.EventRoomCreated, room.ID, reqForm)
 
 	if saveResult.Code != 0 {
@@ -263,6 +266,9 @@ func (s *Service) Update(actor service.Actor, reqForm XRoomTotalInfo) service.Re
 	if err = s.aiManager.Reload(reqForm.RoomData.ID); err != nil {
 		logger.Logger.Errorf("重载房间 AI 对话失败, roomID: %d, err: %v", reqForm.RoomData.ID, err)
 	}
+
+	// EasyTier：房间端口/名称变更后同步其专属网络组的放行端口
+	s.syncEasytierRoomGroup(reqForm.RoomData.ID)
 
 	webhook.Snd.Send(webhook.EventRoomSettingsUpdated, reqForm.RoomData.ID, reqForm)
 

@@ -244,6 +244,7 @@ var Registry = []Entry{
 	{Code: 11043, Const: "CodeEasytierGroupExists", Module: "easytier", TextKey: "easytier group already exists", Level: LevelWarn, Hint: "网络组名已存在或与保留名（default/admin）冲突。换个组名再试，保留名是内置组不能重复新建。"},
 	{Code: 11044, Const: "CodeEasytierGroupBuiltin", Module: "easytier", TextKey: "easytier builtin group protected", Level: LevelWarn, Hint: "内置网络组（default/admin）受保护：不可删除、不可改名，只能编辑端口放行列表。"},
 	{Code: 11045, Const: "CodeEasytierGroupHasDevices", Module: "easytier", TextKey: "easytier group has devices: %s", Level: LevelWarn, Hint: "该网络组里还有登记设备，删除被拒绝。先在设备表把成员改到其他网络组（或删除设备），再删除空组。"},
+	{Code: 11046, Const: "CodeEasytierGroupRoomManaged", Module: "easytier", TextKey: "easytier room group is managed: %s", Level: LevelWarn, Hint: "该网络组由 DMP 房间自动同步（组名 room-<房间ID>）：随房间创建而建、更新而同步端口、删除而移除，不能在 EasyTier 面板里删除或改名；要调整端口请改房间的世界端口设置。"},
 	{Code: 11061, Const: "CodeEasytierCoreNotFound", Module: "easytier", TextKey: "easytier core not found: %s", Level: LevelWarn, Hint: "找不到 easytier-core 二进制。把官方 v2.7.2 二进制放到 DMP 可执行文件同级的 easytier/bin 或 server/bin，或在设置里填 CorePath / 用命令行 -easytier-core 指定。"},
 	{Code: 11062, Const: "CodeEasytierNotRunning", Module: "easytier", TextKey: "easytier not running", Level: LevelWarn, Hint: "easytier-core 没有在运行。先在面板或用启动服务器按钮拉起（或确认面板启动参数 -no-easytier 没被加上）。"},
 	{Code: 11063, Const: "CodeEasytierStartFail", Module: "easytier", TextKey: "easytier start fail: %s", Level: LevelFatal, Hint: "easytier-core 启动失败。查看数据目录 easytier/easytier.log 与日志报错；常见原因：接入端口被占用、配置校验未过、核心二进制缺失。"},

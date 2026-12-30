@@ -200,6 +200,8 @@ func run() {
 	// EasyTier 服务器集成：独立模块，运行时目录在数据目录 easytier/ 下，不动根目录 server/。
 	// 管理口内置防火墙以本进程监听端口（bindPort）为雕刻对象，只放行第一个注册的设备。
 	easytierSvc := easytierSvcPkg.New(easytierSettingDao, easytierDeviceDao, easytierGroupDao, filepath.Join(dbPath, "easytier"), easytierCore, easytierCli, bindPort)
+	// 每个房间一个专属网络组：房间创建/更新/删除时由 room 服务同步组与世界端口
+	roomSvc.SetEasytierSync(easytierSvc)
 	easytier.NewHandler(easytierSvc).RegisterRoutes(r)
 	if !noEasytier {
 		// 面板启动即拉起 easytier-core；失败只记 Warn 不拖垮面板，退出时由 defer 停掉子进程
