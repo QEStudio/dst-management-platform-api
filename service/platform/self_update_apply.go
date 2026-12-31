@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -204,7 +203,7 @@ func copyFileMode(src, dst string, mode os.FileMode) error {
 func moveFile(src, dst string) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
-	} else if !errors.Is(err, syscall.EXDEV) {
+	} else if !isCrossDeviceErr(err) {
 		return err
 	}
 
@@ -302,7 +301,7 @@ func applyUpdate(record updateRecord, newBinary, backupDir string) (pendingUpdat
 // 监听 socket 带 CLOEXEC，exec 时关闭，新进程启动后重新监听。
 // 成功时不会返回。
 func execSelf(state pendingUpdate) error {
-	return syscall.Exec(state.Binary, state.Argv, os.Environ())
+	return platformExecSelf(state.Binary, state.Argv, os.Environ())
 }
 
 // cancelPendingUpdate 取消更新的收尾：杀掉守护、放回旧文件、清理状态文件。
@@ -339,7 +338,7 @@ func startGuard(exe string) (*exec.Cmd, error) {
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	// 独立会话：父进程 exec 之后守护仍然是独立的进程，不受终端/进程组影响
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = setsidSysProcAttr()
 
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
@@ -479,7 +478,7 @@ func startRestartedBinary(state pendingUpdate, logf func(format string, args ...
 	cmd.Stdout = out
 	cmd.Stderr = out
 	// 独立会话，守护退出后旧版本继续运行
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = setsidSysProcAttr()
 
 	if err := cmd.Start(); err != nil {
 		return err
@@ -630,5 +629,5 @@ func processAlive(pid int) bool {
 		return false
 	}
 
-	return syscall.Kill(pid, 0) == nil
+	return sysPidAlive(pid)
 }
