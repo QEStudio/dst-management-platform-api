@@ -164,6 +164,16 @@ func (s *Service) DeviceCreate(actor service.Actor, req DeviceCreateRequest) ser
 		return service.Fail(constant.CodeEasytierDBError)
 	}
 	used[setting.VirtualIP] = true
+	// 已删除（吊销）设备的 IP 进墓碑后永不复用：被吊销客户端仍持有旧 IP 配置,
+	// IP 若被分配给其他组的新设备, 旧配置即获得新组放行端口
+	revokedIPs, err := s.deviceDao.RevokedIPs()
+	if err != nil {
+		logger.Logger.Errorf("读取吊销 IP 墓碑失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	for ip := range revokedIPs {
+		used[ip] = true
+	}
 
 	virtualIP := strings.TrimSpace(req.VirtualIP)
 	if virtualIP != "" {
@@ -176,6 +186,9 @@ func (s *Service) DeviceCreate(actor service.Actor, req DeviceCreateRequest) ser
 		prefix := subnet[:strings.LastIndex(subnet, ".")+1]
 		if !strings.HasPrefix(virtualIP, prefix) || strings.HasSuffix(virtualIP, ".0") || strings.HasSuffix(virtualIP, ".255") {
 			return service.FailF(constant.CodeEasytierBadRequest, "指定的虚拟 IP 不在服务器虚拟网段内")
+		}
+		if revokedIPs[virtualIP] {
+			return service.FailF(constant.CodeEasytierBadRequest, "指定的虚拟 IP 已随吊销设备作废，不可复用")
 		}
 		if used[virtualIP] {
 			return service.FailF(constant.CodeEasytierBadRequest, "指定的虚拟 IP 已被占用")
@@ -289,6 +302,12 @@ func (s *Service) DeviceDelete(actor service.Actor, req DeviceIDRequest) service
 	}
 	if device.IsAdmin {
 		return service.FailF(constant.CodeEasytierBadRequest, "管理员设备不能删除，请先把管理员设备转移到其他设备")
+	}
+	// 先写吊销墓碑再删登记：删后该 IP 不进任何放行规则、且永不复用,
+	// 旧客户端配置重连只命中全量 DROP（墓碑先行保证删失败时也不会出现 IP 被复用的窗口）
+	if err := s.deviceDao.RevokeIP(device.VirtualIP); err != nil {
+		logger.Logger.Errorf("吊销设备 IP 失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
 	}
 	if err := s.deviceDao.Delete(device); err != nil {
 		logger.Logger.Errorf("删除接入设备失败, err: %v", err)

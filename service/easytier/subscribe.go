@@ -47,6 +47,11 @@ func (s *Service) SubscribeLink(req SubscribeRequest) service.Result {
 		logger.Logger.Errorf("读取接入设备失败, err: %v", err)
 		return service.Fail(constant.CodeEasytierDBError)
 	}
+	if !device.Enabled {
+		// 已吊销（禁用）的设备订阅链接一律不发：令牌能生成也要在下发时 403,
+		// 在生成口先拦下避免管理员误传一把必然失效的链接
+		return service.FailF(constant.CodeEasytierBadRequest, "设备已禁用，该设备的订阅链接已吊销，请先启用设备")
+	}
 	token := device.SubscribeToken
 	if token == "" || req.Reset {
 		token, err = s.newSubscribeToken()

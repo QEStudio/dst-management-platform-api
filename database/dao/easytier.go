@@ -110,6 +110,25 @@ func (d *EasytierDeviceDAO) CountDevices() (int64, error) {
 	return d.Count(nil)
 }
 
+// RevokeIP 把虚拟 IP 写入吊销墓碑表：墓碑 IP 永不再分配（防旧客户端配置借复用 IP
+// 获得新设备组的放行）。幂等：已存在则无操作。
+func (d *EasytierDeviceDAO) RevokeIP(ip string) error {
+	return d.db.FirstOrCreate(&models.EasytierRevokedIP{VirtualIP: ip}, models.EasytierRevokedIP{VirtualIP: ip}).Error
+}
+
+// RevokedIPs 返回全部吊销墓碑 IP 集合（设备创建分配虚拟 IP 时须排除）
+func (d *EasytierDeviceDAO) RevokedIPs() (map[string]bool, error) {
+	rows := []models.EasytierRevokedIP{}
+	if err := d.db.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		out[r.VirtualIP] = true
+	}
+	return out, nil
+}
+
 // ClearAdmin 把现任管理员设备的管理员标记清掉并降回默认网络组（转移管理员时用）；
 // 其他仅靠组别归属管理员组的普通设备不受影响。
 func (d *EasytierDeviceDAO) ClearAdmin() error {

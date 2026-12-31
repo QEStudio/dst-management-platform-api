@@ -88,3 +88,17 @@ type EasytierDevice struct {
 func (EasytierDevice) TableName() string {
 	return "easytier_devices"
 }
+
+// EasytierRevokedIP 是已删除（吊销）设备的虚拟 IP 墓碑：设备删除后其 IP 不得再次分配
+// 给新设备——被吊销客户端手里仍持有旧 IP 的配置（网络密钥全网共享），IP 一旦被复用给
+// 其他组的新设备，旧配置即会获得新设备的组放行端口，吊销形同虚设。墓碑只增不删
+// （虚拟网段 /24 共 253 个地址，足够长期使用）
+type EasytierRevokedIP struct {
+	ID        int       `gorm:"primaryKey;not null;column:id" json:"id"`
+	VirtualIP string    `gorm:"column:virtual_ip;uniqueIndex" json:"virtualIP"`
+	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
+}
+
+func (EasytierRevokedIP) TableName() string {
+	return "easytier_revoked_ips"
+}
