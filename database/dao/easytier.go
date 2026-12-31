@@ -159,6 +159,21 @@ func (d *EasytierGroupDAO) CountMembers(name string) (int64, error) {
 	return count, err
 }
 
+// GetBySubscribeToken 按组订阅令牌查网络组（订阅下发免登录用，token 为空不命中）
+func (d *EasytierGroupDAO) GetBySubscribeToken(token string) (*models.EasytierGroup, error) {
+	var group models.EasytierGroup
+	if token == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	err := d.db.Where("subscribe_token = ?", token).First(&group).Error
+	return &group, err
+}
+
+// SetSubscribeToken 写入/轮换组订阅令牌
+func (d *EasytierGroupDAO) SetSubscribeToken(id int, token string) error {
+	return d.db.Model(&models.EasytierGroup{}).Where("id = ?", id).Update("subscribe_token", token).Error
+}
+
 // MemberNames 返回组内成员设备名（按虚拟 IP 顺序）
 func (d *EasytierGroupDAO) MemberNames(name string) ([]string, error) {
 	names := []string{}

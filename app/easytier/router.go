@@ -34,9 +34,11 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			et.POST("/acl/apply", middleware.AdminOnly(), h.aclApplyPost)
 			et.GET("/client_config", middleware.AdminOnly(), h.clientConfigGet)
 			et.POST("/devices/subscribe", middleware.AdminOnly(), h.subscribeLinkPost)
+			et.POST("/groups/subscribe", middleware.AdminOnly(), h.groupSubscribeLinkPost)
 		}
-		// 订阅下发：公开组（不走 TokenCheck），凭设备独立令牌拉取 client.toml
+		// 订阅下发：公开组（不走 TokenCheck），凭设备/组令牌拉取接入配置（ET toml / WG .conf / v2rayN 订阅）
 		pub := v.Group("easytier")
 		pub.GET("/subscribe/:token", h.subscribeGet)
+		pub.GET("/subscribe-group/:token", h.groupSubscribeGet)
 	}
 }

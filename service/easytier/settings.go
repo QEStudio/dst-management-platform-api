@@ -28,6 +28,9 @@ type SettingsRequest struct {
 	AdminUDPPorts string `json:"adminUdpPorts"` // 管理员网络组 UDP
 	CorePath      string `json:"corePath"`
 	RpcPortal     string `json:"rpcPortal"`
+	// WireGuard 门户（可选，默认关）：WgPort=0 表示接入端口+1。服务端私钥不经此接口保存（只存运行时 .wgkey）
+	WgEnabled bool `json:"wgEnabled"`
+	WgPort    int  `json:"wgPort"`
 }
 
 // SettingsView 设置展示模型：落库字段 + 渲染后的有效值（雕刻后端口、无 TUN 强制说明、二进制探测结果）
@@ -47,10 +50,11 @@ type SettingsView struct {
 	RuntimeDir             string `json:"runtimeDir"`
 	AdminJoinFile          string `json:"adminJoinFile"`        // 管理员接入信息文件（数据目录 easytier/admin-join.txt）
 	ListenPortEnvDefault   int    `json:"listenPortEnvDefault"` // 环境 SERVER_PORT 派生的初值（面板里存过的 listenPort 优先于它）
+	EffectiveWgPort        int    `json:"effectiveWgPort"`      // 门户实际监听 UDP 端口（未启用为 0；存的 wgPort=0 时为 listenPort+1）
 }
 
 func (s *Service) toView(setting *models.EasytierSetting) SettingsView {
-	view := SettingsView{EasytierSetting: *setting, NoTun: true, MgmtPort: s.mgmtPort, RuntimeDir: s.mgr.RuntimeDir(), AdminJoinFile: s.mgr.AdminJoinFile(), ListenPortEnvDefault: easytier.DefaultListenPortFromEnv()}
+	view := SettingsView{EasytierSetting: *setting, NoTun: true, MgmtPort: s.mgmtPort, RuntimeDir: s.mgr.RuntimeDir(), AdminJoinFile: s.mgr.AdminJoinFile(), ListenPortEnvDefault: easytier.DefaultListenPortFromEnv(), EffectiveWgPort: wgPortOf(setting)}
 	if subnet, err := easytier.SubnetOf(setting.VirtualIP); err == nil {
 		view.VirtualSubnet = subnet
 	}
@@ -128,6 +132,8 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 	newSetting.AdminUDPPorts = easytier.PortsString(adminUDPPorts)
 	newSetting.CorePath = strings.TrimSpace(req.CorePath)
 	newSetting.RpcPortal = rpcPortal
+	newSetting.WgEnabled = req.WgEnabled
+	newSetting.WgPort = req.WgPort
 
 	etSettings := easytier.Settings{
 		Enabled:       newSetting.Enabled,
@@ -140,6 +146,8 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 		AdminUDPPorts: adminUDPPorts,
 		CorePath:      newSetting.CorePath,
 		RpcPortal:     newSetting.RpcPortal,
+		WgEnabled:     newSetting.WgEnabled,
+		WgPort:        newSetting.WgPort,
 	}
 	if err := easytier.ValidateSettings(etSettings, s.mgmtPort); err != nil {
 		logger.Logger.Infof("EasyTier 设置参数错误, api: %s, err: %v", actor.Path, err)
@@ -206,7 +214,9 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 			old.VirtualIP != newSetting.VirtualIP ||
 			old.NetworkName != newSetting.NetworkName ||
 			old.CorePath != newSetting.CorePath ||
-			old.RpcPortal != newSetting.RpcPortal
+			old.RpcPortal != newSetting.RpcPortal ||
+			old.WgEnabled != newSetting.WgEnabled ||
+			old.WgPort != newSetting.WgPort
 		if restart {
 			logger.Logger.Infof("EasyTier 核心设置变更，重启核心, api: %s", actor.Path)
 			if err := s.mgr.Restart(cfg); err != nil {

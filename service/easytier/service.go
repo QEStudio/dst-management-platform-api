@@ -67,6 +67,9 @@ func (s *Service) Autostart() error {
 		return err
 	}
 	logger.Logger.Infof("EasyTier 服务器随面板启动: 虚拟IP=%s 接入 udp://0.0.0.0:%d 网络=%s", cfg.VirtualIP, cfg.ListenPort, cfg.NetworkName)
+	if cfg.WgEnabled {
+		logger.Logger.Infof("EasyTier WireGuard 门户随面板启动: udp://0.0.0.0:%d（具名客户端入网，标准 WG 客户端导入每设备一份 .conf）", cfg.EffectiveWgPort())
+	}
 	s.syncSubscribeServer()
 	return nil
 }
@@ -81,11 +84,23 @@ func (s *Service) loadSetting() (*models.EasytierSetting, service.Result, bool) 
 	return setting, service.Result{}, true
 }
 
+// wgPortOf 返回设置对应的门户实际监听端口（未启用返回 0）。
+func wgPortOf(setting *models.EasytierSetting) int {
+	return easytier.Settings{ListenPort: setting.ListenPort, WgEnabled: setting.WgEnabled, WgPort: setting.WgPort}.EffectiveWgPort()
+}
+
 // buildConfig 把库里的设置 + 密钥 + 设备登记拼成渲染输入
 func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config, error) {
 	secret, err := s.mgr.EnsureSecret()
 	if err != nil {
 		return easytier.Config{}, err
+	}
+	wgKey := ""
+	if setting.WgEnabled {
+		wgKey, err = s.mgr.EnsureWgKey()
+		if err != nil {
+			return easytier.Config{}, err
+		}
 	}
 	tcpPorts, err := easytier.ParsePorts(setting.TCPPorts)
 	if err != nil {
@@ -124,6 +139,9 @@ func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config,
 			AdminUDPPorts: adminUDPPorts,
 			CorePath:      setting.CorePath,
 			RpcPortal:     setting.RpcPortal,
+			WgEnabled:     setting.WgEnabled,
+			WgPort:        setting.WgPort,
+			WgPrivateKey:  wgKey,
 		},
 		NetworkSecret: secret,
 		MgmtPort:      s.mgmtPort,
@@ -131,7 +149,7 @@ func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config,
 	}
 	for _, d := range devices {
 		cfg.Devices = append(cfg.Devices, easytier.Device{
-			Name: d.Name, VirtualIP: d.VirtualIP, IsAdmin: d.IsAdmin,
+			ID: d.ID, Name: d.Name, VirtualIP: d.VirtualIP, IsAdmin: d.IsAdmin,
 			Group:   easytier.EffectiveGroupOf(easytier.Device{IsAdmin: d.IsAdmin, Group: d.Group}),
 			Enabled: d.Enabled,
 		})
@@ -179,6 +197,25 @@ func (s *Service) applyACL() service.Result {
 func (s *Service) applyACLIfRunning() service.Result {
 	if !s.mgr.Running() {
 		s.writeAdminJoinFile()
+		return service.Success(nil)
+	}
+	// 启用 WG 门户时设备/组变更会改门户具名客户端名册（渲染期生成，ACL 热更新改不了它），
+	// 统一走重启核心：新渲染的 server.toml 同时带上新 ACL 与新客户端名册。
+	setting, res, ok := s.loadSetting()
+	if !ok {
+		return res
+	}
+	if setting.WgEnabled {
+		cfg, err := s.buildConfig(setting)
+		if err != nil {
+			logger.Logger.Errorf("WG 门户变更后渲染配置失败, err: %v", err)
+			return service.FailF(constant.CodeEasytierApplyACLFail, err.Error())
+		}
+		logger.Logger.Infof("EasyTier WG 门户名册变更，重启核心同步客户端名册与 ACL")
+		if err := s.mgr.Restart(cfg); err != nil {
+			logger.Logger.Errorf("重启 easytier-core 同步 WG 门户失败, err: %v", err)
+			return classifyStartErr(err)
+		}
 		return service.Success(nil)
 	}
 	return s.applyACL()

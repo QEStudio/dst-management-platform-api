@@ -98,24 +98,55 @@ func (s *Service) stopSubscribeServer() {
 	s.subPort = 0
 }
 
-// serveSubscribe 同端口订阅服务的唯一路由：GET /v3/easytier/subscribe/<token> 下发 client.toml，其余一律 404
+// serveSubscribe 同端口订阅服务的路由：GET /v3/easytier/subscribe/<token> 下发设备接入配置
+// （默认 client.toml，?format=wg 为 WG .conf，?format=v2ray 为 v2rayN 订阅），
+// GET /v3/easytier/subscribe-group/<token> 下发组订阅（v2rayN 多行订阅）；其余一律 404
 func (s *Service) serveSubscribe(w http.ResponseWriter, r *http.Request) {
-	prefix := "/" + constant.ApiVersion + "/easytier/subscribe/"
-	if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, prefix) {
+	if r.Method != http.MethodGet {
 		http.NotFound(w, r)
 		return
 	}
-	token := strings.TrimPrefix(r.URL.Path, prefix)
-	if token == "" || strings.Contains(token, "/") {
+	base := "/" + constant.ApiVersion + "/easytier/"
+	peer := PeerHostFrom(r.URL.Query().Get("peer"), r.Host)
+	format := r.URL.Query().Get("format")
+	var text string
+	var status int
+	filename := "client.toml"
+	switch {
+	case strings.HasPrefix(r.URL.Path, base+"subscribe-group/"):
+		token := strings.TrimPrefix(r.URL.Path, base+"subscribe-group/")
+		if token == "" || strings.Contains(token, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		text, status = s.GroupSubscribeConfig(token, peer, format)
+		filename = "easytier-subscribe.txt"
+		if format == "v2ray" || format == "plain" {
+			filename = "v2ray-subscribe.txt"
+		}
+	case strings.HasPrefix(r.URL.Path, base+"subscribe/"):
+		token := strings.TrimPrefix(r.URL.Path, base+"subscribe/")
+		if token == "" || strings.Contains(token, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		text, status = s.SubscribeConfig(token, peer, format)
+		if format == "wg" {
+			filename = "client-wg.conf"
+		} else if format == "v2ray" {
+			filename = "v2ray-subscribe.txt"
+		} else if format == "easytier" {
+			filename = "easytier-subscribe.txt"
+		}
+	default:
 		http.NotFound(w, r)
 		return
 	}
-	toml, status := s.SubscribeConfig(token, PeerHostFrom(r.URL.Query().Get("peer"), r.Host))
 	if status != 200 {
 		http.Error(w, "订阅链接无效或已失效", status)
 		return
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="client.toml"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte(toml))
+	_, _ = w.Write([]byte(text))
 }

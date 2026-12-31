@@ -81,17 +81,51 @@ func (h *Handler) subscribeLinkPost(c *gin.Context) {
 	message.Respond(c, h.svc.SubscribeLink(req))
 }
 
-// subscribeGet 公开订阅下发（无登录，token 即凭证）：返回该设备的 client.toml。
+func (h *Handler) groupSubscribeLinkPost(c *gin.Context) {
+	var req easytiersvc.GroupSubscribeRequest
+	_ = c.ShouldBindJSON(&req)
+	message.Respond(c, h.svc.GroupSubscribeLink(req))
+}
+
+// groupSubscribeGet 组订阅公开下发（无登录，组令牌即凭证）：返回组内启用设备的
+// v2rayN 订阅内容（默认 base64 的 wireguard:// 行列表，?format=plain 为逐行明文）。
+func (h *Handler) groupSubscribeGet(c *gin.Context) {
+	peer := easytiersvc.PeerHostFrom(c.Query("peer"), c.Request.Host)
+	format := c.Query("format")
+	text, status := h.svc.GroupSubscribeConfig(c.Param("token"), peer, format)
+	if status != 200 {
+		c.String(status, "组订阅链接无效或已失效")
+		return
+	}
+	filename := "easytier-subscribe.txt"
+	if format == "v2ray" || format == "plain" {
+		filename = "v2ray-subscribe.txt"
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Data(200, "text/plain; charset=utf-8", []byte(text))
+}
+
+// subscribeGet 公开订阅下发（无登录，token 即凭证）：默认返回该设备的 client.toml，
+// ?format=wg 返回标准 WireGuard .conf（门户开启时），?format=v2ray 返回 v2rayN 订阅（base64 分享行）。
 // 拨入主机优先取 ?peer=，未传时用请求 Host 的主机名（玩家点链接时看到的正是面板地址）。
 func (h *Handler) subscribeGet(c *gin.Context) {
 	peer := easytiersvc.PeerHostFrom(c.Query("peer"), c.Request.Host)
-	toml, status := h.svc.SubscribeConfig(c.Param("token"), peer)
+	format := c.Query("format")
+	text, status := h.svc.SubscribeConfig(c.Param("token"), peer, format)
 	if status != 200 {
 		c.String(status, "订阅链接无效或已失效")
 		return
 	}
-	c.Header("Content-Disposition", `attachment; filename="client.toml"`)
-	c.Data(200, "text/plain; charset=utf-8", []byte(toml))
+	filename := "client.toml"
+	if format == "wg" {
+		filename = "client-wg.conf"
+	} else if format == "v2ray" {
+		filename = "v2ray-subscribe.txt"
+	} else if format == "easytier" {
+		filename = "easytier-subscribe.txt"
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
+	c.Data(200, "text/plain; charset=utf-8", []byte(text))
 }
 
 func (h *Handler) clientConfigGet(c *gin.Context) {

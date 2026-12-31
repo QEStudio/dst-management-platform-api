@@ -126,6 +126,7 @@ var networkSecretRe = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
 // Device 是渲染 ACL 时需要的接入设备视图（由 service 层从数据库模型转换）。
 type Device struct {
+	ID        int // 登记 ID：WireGuard 门户具名客户端名（dmp-<id>）由此派生，稳定不随改名变化
 	Name      string
 	VirtualIP string
 	IsAdmin   bool   // 第一个注册的设备，唯一可经隧道访问管理口的设备
@@ -145,6 +146,11 @@ type Settings struct {
 	AdminUDPPorts []string
 	CorePath      string // 可选：easytier-core 显式路径，空则自动探测
 	RpcPortal     string // 强制回环地址
+	// WireGuard 门户（可选，默认关；见 wg.go）。WgPrivateKey 不落库：
+	// 由 Manager 从运行时目录的 .wgkey 读入后注入渲染，文件权限 0600。
+	WgEnabled    bool
+	WgPort       int
+	WgPrivateKey string
 }
 
 // Config 是完整渲染输入：设置 + 密钥 + 管理口端口 + 设备列表。
@@ -339,6 +345,22 @@ func ValidateSettings(s Settings, mgmtPort int) error {
 			return err
 		}
 	}
+	// WireGuard 门户端口：启用时必须是独立 UDP 号码（不能与隧道监听同号），
+	// 且不能出现在任何组的 UDP 放行列表里（那是给隧道内服务用的端口空间）。
+	if s.WgEnabled {
+		wgPort := s.EffectiveWgPort()
+		if wgPort < 1 || wgPort > 65535 {
+			return fmt.Errorf("WireGuard 门户端口 %d 不合法（接入端口为 %d 时自动派生会溢出，请显式指定门户端口）", wgPort, s.ListenPort)
+		}
+		if wgPort == s.ListenPort {
+			return fmt.Errorf("WireGuard 门户端口 %d 与 EasyTier 接入端口不能相同（UDP 监听不能共用一个号码）", wgPort)
+		}
+		for _, g := range portGroups {
+			if g.udp && PortContains(g.list, wgPort) {
+				return fmt.Errorf("WireGuard 门户端口 %d 不允许出现在%s放行列表里", wgPort, g.label)
+			}
+		}
+	}
 	// 管理口与 RPC 同端口时无法区分（DMP -bind 撞上 RPC 端口），渲染层不会生成管理放行规则。
 	_ = mgmtPort
 	return nil
@@ -348,9 +370,12 @@ func ValidateSettings(s Settings, mgmtPort int) error {
 // 空表示该组不放行）、
 // RPC 管理端口不许出现在任何组列表里、接入监听端口不许作为 UDP 服务端口。
 // label 用于错误信息定位（如“网络组 game 的 TCP”）。
-func ValidateGroupPorts(label string, tcpPorts, udpPorts []string, listenPort, rpcPort int) error {
+func ValidateGroupPorts(label string, tcpPorts, udpPorts []string, listenPort, rpcPort, wgPort int) error {
 	if err := validatePortList(label+" TCP", tcpPorts, rpcPort, listenPort, false); err != nil {
 		return err
+	}
+	if wgPort >= 1 && wgPort <= 65535 && PortContains(udpPorts, wgPort) {
+		return fmt.Errorf("WireGuard 门户端口 %d 不允许出现在%s UDP 放行列表里", wgPort, label)
 	}
 	return validatePortList(label+" UDP", udpPorts, rpcPort, listenPort, true)
 }
@@ -538,6 +563,17 @@ func RenderConfig(c Config) (string, error) {
 	if err := ValidateSecret(c.NetworkSecret); err != nil {
 		return "", err
 	}
+	if c.WgEnabled {
+		if err := ValidateWgSettings(c.Settings); err != nil {
+			return "", err
+		}
+		wgPort := c.EffectiveWgPort()
+		for _, g := range c.OrderedGroups() {
+			if PortContains(g.UDPPorts, wgPort) {
+				return "", fmt.Errorf("WireGuard 门户端口 %d 不允许出现在网络组 %s 的 UDP 放行列表里", wgPort, g.Name)
+			}
+		}
+	}
 	server32 := cidr32(c.VirtualIP)
 	admin := c.AdminDevice()
 	var b strings.Builder
@@ -573,6 +609,12 @@ func RenderConfig(c Config) (string, error) {
 	b.WriteString("disable_upnp = true\n")
 	b.WriteString("enable_ipv6 = false\n")
 	b.WriteString("default_protocol = \"udp\"\n")
+
+	portalText, err := wgPortalSection(c)
+	if err != nil {
+		return "", err
+	}
+	b.WriteString(portalText)
 
 	aclText, err := aclSection(c, subnet, server32, admin)
 	if err != nil {
@@ -666,6 +708,10 @@ func RenderACL(c Config) (string, error) {
 		return "", err
 	}
 	idx := strings.Index(full, "[[acl.acl_v1.chains]]")
+	// 启用 WG 门户时 ACL 段前面还有网络组声明（acl_v1.group），一并下发给核心
+	if gIdx := strings.Index(full, "[acl.acl_v1.group]"); gIdx >= 0 && (idx < 0 || gIdx < idx) {
+		idx = gIdx
+	}
 	if idx < 0 {
 		return "", fmt.Errorf("渲染结果缺少 ACL 段")
 	}
@@ -716,6 +762,16 @@ func aclSection(c Config, subnet string, server32 string, admin *Device) (string
 	allEnabled := enabledDevices(c.Devices)
 	allIPs := ipList(allEnabled)
 	groups := c.OrderedGroups()
+
+	// WireGuard 门户客户端的组归属必须先在 ACL 里声明组名（核心校验：未声明组无法归组），
+	// 声明密钥由网络密钥派生；未启用门户时不产出任何声明，不影响纯 EasyTier 部署。
+	if c.WgEnabled {
+		declares := make([]string, 0, len(groups))
+		for _, g := range groups {
+			declares = append(declares, fmt.Sprintf("{ group_name = %s, group_secret = %s }", strconv.Quote(g.Name), strconv.Quote(WgGroupSecret(c.NetworkSecret, g.Name))))
+		}
+		fmt.Fprintf(&b, "\n[acl.acl_v1.group]\ndeclares = [\n  %s,\n]\n", strings.Join(declares, ",\n  "))
+	}
 
 	// ---- Inbound ----
 	b.WriteString("\n# ---- ACL ----\n")

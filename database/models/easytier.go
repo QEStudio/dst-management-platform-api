@@ -19,14 +19,18 @@ type EasytierGroup struct {
 	Name string `gorm:"column:name;uniqueIndex" json:"name"`
 	// 端口列不设 gorm 默认：空字符串是合法值（不放行），带 default 会被 GORM
 	// 当作零值省略并回落到数据库默认值，悄悄变成放行一堆端口
-	TCPPorts  string    `gorm:"column:tcp_ports" json:"tcpPorts"`
-	UDPPorts  string    `gorm:"column:udp_ports" json:"udpPorts"`
-	Builtin   bool      `gorm:"column:builtin;default:false" json:"builtin"` // 内置组：不可删、不可改名
-	Remark    string    `gorm:"column:remark;default:" json:"remark"`        // 备注/来源说明（如所属房间名）
-	RoomID    int       `gorm:"column:room_id;default:0" json:"roomID"`      // 房间托管组标记：>0 表示由 DMP 房间自动同步（房间创建/更新时建组开放世界端口，删除时自动移除），面板不可删/改名
-	SortOrder int       `gorm:"column:sort_order;default:0" json:"sortOrder"`
-	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
-	UpdatedAt time.Time `gorm:"column:updated_at" json:"updatedAt"`
+	TCPPorts  string `gorm:"column:tcp_ports" json:"tcpPorts"`
+	UDPPorts  string `gorm:"column:udp_ports" json:"udpPorts"`
+	Builtin   bool   `gorm:"column:builtin;default:false" json:"builtin"` // 内置组：不可删、不可改名
+	Remark    string `gorm:"column:remark;default:" json:"remark"`        // 备注/来源说明（如所属房间名）
+	RoomID    int    `gorm:"column:room_id;default:0" json:"roomID"`      // 房间托管组标记：>0 表示由 DMP 房间自动同步（房间创建/更新时建组开放世界端口，删除时自动移除），面板不可删/改名
+	SortOrder int    `gorm:"column:sort_order;default:0" json:"sortOrder"`
+	// SubscribeToken 组订阅令牌：凭此 token 可经 /v3/easytier/subscribe-group/<token>
+	// 拉取本组全部启用设备的 WireGuard 服务器行（v2rayN 订阅格式）；组级凭证，
+	// 持有者等同拿到组内每台设备的客户端私钥，只应发给可信成员；json 不外泄
+	SubscribeToken string    `gorm:"column:subscribe_token;uniqueIndex" json:"-"`
+	CreatedAt      time.Time `gorm:"column:created_at" json:"createdAt"`
+	UpdatedAt      time.Time `gorm:"column:updated_at" json:"updatedAt"`
 }
 
 func (EasytierGroup) TableName() string {
@@ -42,14 +46,18 @@ type EasytierSetting struct {
 	VirtualIP   string `gorm:"column:virtual_ip;default:10.144.144.1" json:"virtualIP"`
 	NetworkName string `gorm:"column:network_name;default:easylan" json:"networkName"`
 	// 端口列同组表：不设 gorm 默认，空字符串合法（不放行），初值由 DAO 显式写入
-	TCPPorts      string    `gorm:"column:tcp_ports" json:"tcpPorts"`            // 默认网络组 TCP 放行（镜像）
-	UDPPorts      string    `gorm:"column:udp_ports" json:"udpPorts"`            // 默认网络组 UDP 放行（镜像）
-	AdminTCPPorts string    `gorm:"column:admin_tcp_ports" json:"adminTcpPorts"` // 管理员网络组 TCP 放行（镜像）
-	AdminUDPPorts string    `gorm:"column:admin_udp_ports" json:"adminUdpPorts"` // 管理员网络组 UDP 放行（镜像）
-	CorePath      string    `gorm:"column:core_path" json:"corePath"`            // 空则自动探测 easytier-core
-	RpcPortal     string    `gorm:"column:rpc_portal;default:127.0.0.1:15888" json:"rpcPortal"`
-	CreatedAt     time.Time `gorm:"column:created_at" json:"createdAt"`
-	UpdatedAt     time.Time `gorm:"column:updated_at" json:"updatedAt"`
+	TCPPorts      string `gorm:"column:tcp_ports" json:"tcpPorts"`            // 默认网络组 TCP 放行（镜像）
+	UDPPorts      string `gorm:"column:udp_ports" json:"udpPorts"`            // 默认网络组 UDP 放行（镜像）
+	AdminTCPPorts string `gorm:"column:admin_tcp_ports" json:"adminTcpPorts"` // 管理员网络组 TCP 放行（镜像）
+	AdminUDPPorts string `gorm:"column:admin_udp_ports" json:"adminUdpPorts"` // 管理员网络组 UDP 放行（镜像）
+	CorePath      string `gorm:"column:core_path" json:"corePath"`            // 空则自动探测 easytier-core
+	RpcPortal     string `gorm:"column:rpc_portal;default:127.0.0.1:15888" json:"rpcPortal"`
+	// WireGuard 门户（可选，默认关）：标准 WG 客户端的具名接入入口，与 ET 隧道同为 private 网络，
+	// 只是换用 WireGuard 协议入网；不提供互联网出口。WgPort=0 表示接入端口+1（相邻号，仍是独立 UDP 监听）
+	WgEnabled bool      `gorm:"column:wg_enabled;default:false" json:"wgEnabled"`
+	WgPort    int       `gorm:"column:wg_port;default:0" json:"wgPort"`
+	CreatedAt time.Time `gorm:"column:created_at" json:"createdAt"`
+	UpdatedAt time.Time `gorm:"column:updated_at" json:"updatedAt"`
 }
 
 func (EasytierSetting) TableName() string {

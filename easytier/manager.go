@@ -1,7 +1,9 @@
 package easytier
 
 import (
+	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -57,7 +59,11 @@ func (m *Manager) ConfigFile() string { return filepath.Join(m.runtimeDir, "serv
 func (m *Manager) ACLFile() string    { return filepath.Join(m.runtimeDir, "acl.toml") }
 func (m *Manager) LogFile() string    { return filepath.Join(m.runtimeDir, "easytier.log") }
 func (m *Manager) SecretFile() string { return filepath.Join(m.runtimeDir, ".secret") }
-func (m *Manager) PidFile() string    { return filepath.Join(m.runtimeDir, "easytier.pid") }
+
+// WgKeyFile WireGuard 门户服务端私钥文件（base64 的 32 字节 X25519 私钥，0600）。
+// 与网络密钥一样只存本机运行时目录、不进数据库；换了它所有已下发的 WG .conf 都须重下发。
+func (m *Manager) WgKeyFile() string { return filepath.Join(m.runtimeDir, ".wgkey") }
+func (m *Manager) PidFile() string   { return filepath.Join(m.runtimeDir, "easytier.pid") }
 
 // AdminJoinFile 管理员接入信息文件（数据目录 easytier/admin-join.txt）：面板自动打印，
 // 管理员据此接入组网并经隧道访问管理面板；含网络密钥，权限 0600。
@@ -133,6 +139,31 @@ func (m *Manager) SetSecret(secret string) error {
 		return fmt.Errorf("保存网络密钥失败: %w", err)
 	}
 	return nil
+}
+
+// EnsureWgKey 读门户服务端私钥（base64），不存在则生成 X25519 密钥对并落盘（0600）。
+func (m *Manager) EnsureWgKey() (string, error) {
+	if err := os.MkdirAll(m.runtimeDir, 0700); err != nil {
+		return "", fmt.Errorf("创建 EasyTier 运行时目录失败: %w", err)
+	}
+	path := m.WgKeyFile()
+	if data, err := os.ReadFile(path); err == nil {
+		if key := string(trimSpaceBytes(data)); key != "" {
+			if err := ValidateWgKey(key); err != nil {
+				return "", fmt.Errorf("已保存的 WireGuard 门户私钥不合法: %w", err)
+			}
+			return key, nil
+		}
+	}
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return "", fmt.Errorf("生成 WireGuard 门户私钥失败: %w", err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(key.Bytes())
+	if err := writeSecretFile(path, encoded); err != nil {
+		return "", fmt.Errorf("保存 WireGuard 门户私钥失败: %w", err)
+	}
+	return encoded, nil
 }
 
 func trimSpaceBytes(b []byte) []byte {
@@ -338,6 +369,14 @@ func (m *Manager) Start(cfg Config) error {
 	}
 	if err := os.MkdirAll(m.runtimeDir, 0700); err != nil {
 		return fmt.Errorf("创建 EasyTier 运行时目录失败: %w", err)
+	}
+	// 门户启用但调用方没注入私钥时，在这里补齐（service.buildConfig 正常会已注入）
+	if cfg.WgEnabled && strings.TrimSpace(cfg.WgPrivateKey) == "" {
+		wgKey, err := m.EnsureWgKey()
+		if err != nil {
+			return err
+		}
+		cfg.WgPrivateKey = wgKey
 	}
 	rendered, err := RenderConfig(cfg)
 	if err != nil {

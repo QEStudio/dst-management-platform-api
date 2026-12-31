@@ -206,7 +206,7 @@ func (s *Service) parseGroupPorts(setting *models.EasytierSetting, name, tcpStr,
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := easytier.ValidateGroupPorts("网络组 "+name, tcpPorts, udpPorts, setting.ListenPort, easytier.RPCPort(setting.RpcPortal)); err != nil {
+	if err := easytier.ValidateGroupPorts("网络组 "+name, tcpPorts, udpPorts, setting.ListenPort, easytier.RPCPort(setting.RpcPortal), wgPortOf(setting)); err != nil {
 		return nil, nil, err
 	}
 	return tcpPorts, udpPorts, nil
@@ -399,7 +399,7 @@ func (s *Service) SyncRoomGroup(roomID int, roomName string, udpPorts []int) err
 		udpStrs = append(udpStrs, strconv.Itoa(p))
 	}
 	sort.Strings(udpStrs)
-	if err := easytier.ValidateGroupPorts("网络组 "+name, []string{}, udpStrs, setting.ListenPort, easytier.RPCPort(setting.RpcPortal)); err != nil {
+	if err := easytier.ValidateGroupPorts("网络组 "+name, []string{}, udpStrs, setting.ListenPort, easytier.RPCPort(setting.RpcPortal), wgPortOf(setting)); err != nil {
 		return err
 	}
 	udpStr := easytier.PortsString(udpStrs)
