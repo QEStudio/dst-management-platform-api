@@ -4,6 +4,8 @@
 package easytier
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strings"
@@ -147,14 +149,71 @@ func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config,
 		MgmtPort:      s.mgmtPort,
 		Groups:        groups,
 	}
-	for _, d := range devices {
+	for i := range devices {
+		d := &devices[i]
+		secret, err := s.ensureDeviceSecret(d)
+		if err != nil {
+			return easytier.Config{}, fmt.Errorf("生成设备 %s 接入密钥失败: %w", d.VirtualIP, err)
+		}
 		cfg.Devices = append(cfg.Devices, easytier.Device{
 			ID: d.ID, Name: d.Name, VirtualIP: d.VirtualIP, IsAdmin: d.IsAdmin,
 			Group:   easytier.EffectiveGroupOf(easytier.Device{IsAdmin: d.IsAdmin, Group: d.Group}),
 			Enabled: d.Enabled,
+			Secret:  secret,
 		})
 	}
 	return cfg, nil
+}
+
+// newDeviceSecret 生成一台设备独有的接入密钥（48 位十六进制，满足密钥字符集校验）
+func newDeviceSecret() (string, error) {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// ensureDeviceSecret 返回设备已存的接入密钥，为空时生成并落库（存量设备惰性迁移：
+// 老库设备升级后首次渲染/下发即补齐密钥，并随本次渲染进 Hub 名册）
+func (s *Service) ensureDeviceSecret(device *models.EasytierDevice) (string, error) {
+	if strings.TrimSpace(device.DeviceSecret) != "" {
+		return device.DeviceSecret, nil
+	}
+	secret, err := newDeviceSecret()
+	if err != nil {
+		return "", err
+	}
+	if err := s.deviceDao.SetDeviceSecret(device.ID, secret); err != nil {
+		return "", err
+	}
+	device.DeviceSecret = secret
+	return secret, nil
+}
+
+// applyAfterDeviceChange 设备增删改后的统一收尾：名册（peer_secrets）是 Hub 启动期配置，
+// 热更新 ACL 改不了它，必须重启核心让新名册生效（吊销/换密钥即时生效）；
+// 核心未运行则等下次启动按新渲染生效。始终刷新管理员接入信息文件。
+func (s *Service) applyAfterDeviceChange() service.Result {
+	if !s.mgr.Running() {
+		s.writeAdminJoinFile()
+		return service.Success(nil)
+	}
+	setting, res, ok := s.loadSetting()
+	if !ok {
+		return res
+	}
+	cfg, err := s.buildConfig(setting)
+	if err != nil {
+		logger.Logger.Errorf("设备名册变更后渲染配置失败, err: %v", err)
+		return service.FailF(constant.CodeEasytierApplyACLFail, err.Error())
+	}
+	logger.Logger.Infof("EasyTier 设备名册变更，重启核心同步每设备密钥与 ACL")
+	if err := s.mgr.Restart(cfg); err != nil {
+		logger.Logger.Errorf("重启 easytier-core 同步设备名册失败, err: %v", err)
+		return classifyStartErr(err)
+	}
+	return service.Success(nil)
 }
 
 // applyACL 把当前设置+设备渲染成 ACL 文件并热更新运行中的核心（端口/设备变更后调用）。

@@ -79,6 +79,11 @@ type EasytierDevice struct {
 	Remark    string `gorm:"column:remark" json:"remark"`
 	// SubscribeToken 订阅令牌：凭此 token 可经 /v3/easytier/subscribe/<token> 拉取
 	// 本设备的 client.toml（免面板登录，token 即凭证）；空表示未生成，json 不外泄
+	// DeviceSecret 每台设备独有的接入密钥（Hub 名册 peer_secrets 按虚拟 IP 索引）：
+	// 客户端以此密钥代替全网共享网络密钥完成 Noise 握手证明，Hub 按名册逐台验证；
+	// 吊销单台设备 = 从名册移除并重启 Hub，其握手即建不起来，其他设备零影响。
+	// 存量设备该列为空，service 层在渲染/下发时惰性生成补齐。json 不外泄
+	DeviceSecret   string     `gorm:"column:device_secret" json:"-"`
 	SubscribeToken string     `gorm:"column:subscribe_token;uniqueIndex" json:"-"`
 	LastSeenAt     *time.Time `gorm:"column:last_seen_at" json:"lastSeenAt"`
 	CreatedAt      time.Time  `gorm:"column:created_at" json:"createdAt"`

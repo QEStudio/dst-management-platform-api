@@ -111,9 +111,10 @@ func (s *Service) SubscribeConfig(token, peerHost, format string) (string, int) 
 	if !ok {
 		return "", 500
 	}
-	secret, err := s.mgr.EnsureSecret()
+	// 每台设备下发自己的接入密钥（不是全网共享密钥）：吊销/轮换单台设备不影响其他订阅行
+	secret, err := s.ensureDeviceSecret(device)
 	if err != nil {
-		logger.Logger.Errorf("订阅下发读取网络密钥失败, err: %v", err)
+		logger.Logger.Errorf("订阅下发读取设备密钥失败, err: %v", err)
 		return "", 500
 	}
 	subnet, err := easytier.SubnetOf(setting.VirtualIP)
@@ -278,15 +279,6 @@ func (s *Service) GroupSubscribeConfig(token, peerHost, format string) (string, 
 	if wgMode && !setting.WgEnabled {
 		return "", 403
 	}
-	netSecret := ""
-	if !wgMode {
-		var err error
-		netSecret, err = s.mgr.EnsureSecret()
-		if err != nil {
-			logger.Logger.Errorf("组订阅下发读取网络密钥失败, err: %v", err)
-			return "", 500
-		}
-	}
 	devices, err := s.deviceDao.List()
 	if err != nil {
 		logger.Logger.Errorf("组订阅下发读取设备失败, err: %v", err)
@@ -309,7 +301,14 @@ func (s *Service) GroupSubscribeConfig(token, peerHost, format string) (string, 
 				return "", 500
 			}
 			prefix := subnet[strings.LastIndex(subnet, "/")+1:]
-			uri = easytier.RenderEasytierShareURI(netSecret, peerHost, setting.ListenPort, setting.NetworkName, d.VirtualIP+"/"+prefix, d.Name, remark)
+			// 组订阅每行仍是该设备自己的密钥：组令牌泄露最多拿到组内设备各自的密钥，
+			// 单台轮换/吊销不影响其余行继续使用
+			devSecret, serr := s.ensureDeviceSecret(&d)
+			if serr != nil {
+				logger.Logger.Errorf("组订阅下发读取设备密钥失败, err: %v", serr)
+				return "", 500
+			}
+			uri = easytier.RenderEasytierShareURI(devSecret, peerHost, setting.ListenPort, setting.NetworkName, d.VirtualIP+"/"+prefix, d.Name, remark)
 			err = nil
 		}
 		if err != nil {

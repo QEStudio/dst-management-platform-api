@@ -76,6 +76,12 @@ func (s *Service) ensureGroups(setting *models.EasytierSetting) error {
 		{Name: easytier.GroupAdmin, TCPPorts: adminTCP, UDPPorts: adminUDP, Builtin: true, SortOrder: 2},
 	}
 	for i := range seed {
+		// 内置组同样先生成实令牌：两个内置组空串令牌会撞唯一约束，整表种子化失败
+		token, err := s.newGroupSubscribeToken()
+		if err != nil {
+			return err
+		}
+		seed[i].SubscribeToken = token
 		if err := s.groupDao.Create(&seed[i]); err != nil {
 			return err
 		}
@@ -236,9 +242,15 @@ func (s *Service) GroupCreate(actor service.Actor, req GroupCreateRequest) servi
 	if err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
+	// 同设备：组订阅令牌唯一列，建组时就生成实令牌，避免空串撞唯一约束
+	groupToken, err := s.newGroupSubscribeToken()
+	if err != nil {
+		logger.Logger.Errorf("生成网络组订阅令牌失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
 	group := models.EasytierGroup{
 		Name: name, TCPPorts: easytier.PortsString(tcpPorts), UDPPorts: easytier.PortsString(udpPorts),
-		SortOrder: 100,
+		SortOrder: 100, SubscribeToken: groupToken,
 	}
 	if err := s.groupDao.Create(&group); err != nil {
 		logger.Logger.Errorf("新建 EasyTier 网络组失败, err: %v", err)
@@ -412,9 +424,13 @@ func (s *Service) SyncRoomGroup(roomID int, roomName string, udpPorts []int) err
 		return fmt.Errorf("读取房间网络组失败: %w", err)
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) || row == nil {
+		token, terr := s.newGroupSubscribeToken()
+		if terr != nil {
+			return fmt.Errorf("生成房间网络组订阅令牌失败: %w", terr)
+		}
 		row = &models.EasytierGroup{
 			Name: name, Remark: roomName, RoomID: roomID,
-			TCPPorts: "", UDPPorts: udpStr, SortOrder: 200,
+			TCPPorts: "", UDPPorts: udpStr, SortOrder: 200, SubscribeToken: token,
 		}
 		if err := s.groupDao.Create(row); err != nil {
 			return fmt.Errorf("新建房间网络组失败: %w", err)

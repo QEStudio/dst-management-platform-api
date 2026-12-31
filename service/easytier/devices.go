@@ -49,11 +49,12 @@ type DeviceCreateRequest struct {
 
 // DeviceUpdateRequest 编辑设备入参（指针字段表示不改该项）
 type DeviceUpdateRequest struct {
-	ID      int     `json:"id"`
-	Name    *string `json:"name"`
-	Remark  *string `json:"remark"`
-	Enabled *bool   `json:"enabled"`
-	Group   *string `json:"group"` // 网络组 default/admin（管理员设备锁定管理员组）
+	ID           int     `json:"id"`
+	Name         *string `json:"name"`
+	Remark       *string `json:"remark"`
+	Enabled      *bool   `json:"enabled"`
+	Group        *string `json:"group"`        // 网络组 default/admin（管理员设备锁定管理员组）
+	RotateSecret *bool   `json:"rotateSecret"` // true 时轮换本设备接入密钥（旧客户端配置立即失效，其余设备不受影响）
 }
 
 // DeviceIDRequest 只带设备 ID 的入参（删除 / 转移管理员 / 连接参数）
@@ -219,16 +220,28 @@ func (s *Service) DeviceCreate(actor service.Actor, req DeviceCreateRequest) ser
 	if count == 0 {
 		group = easytier.GroupAdmin // 第一个登记的设备是管理员设备，恒属管理员网络组
 	}
+	deviceSecret, err := newDeviceSecret()
+	if err != nil {
+		logger.Logger.Errorf("生成设备接入密钥失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	// 订阅令牌唯一列不允许空串占位（第二行必撞唯一约束），登记时就生成实令牌
+	subToken, err := s.newSubscribeToken()
+	if err != nil {
+		logger.Logger.Errorf("生成设备订阅令牌失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
 	device := models.EasytierDevice{
 		Name: strings.TrimSpace(req.Name), VirtualIP: virtualIP,
 		IsAdmin: count == 0, Group: group, Enabled: true, Remark: remark,
+		DeviceSecret: deviceSecret, SubscribeToken: subToken,
 	}
 	if err := s.deviceDao.Create(&device); err != nil {
 		logger.Logger.Errorf("登记接入设备失败, err: %v", err)
 		return service.Fail(constant.CodeEasytierDBError)
 	}
-	if res := s.applyACLIfRunning(); res.Code != 200 {
-		logger.Logger.Errorf("登记设备后热更新 ACL 失败（设备已落库，下次启动生效）, api: %s", actor.Path)
+	if res := s.applyAfterDeviceChange(); res.Code != 200 {
+		logger.Logger.Errorf("登记设备后同步设备名册失败（设备已落库，下次启动生效）, api: %s", actor.Path)
 		return res
 	}
 	return service.Msg("easytier device created", DeviceView{EasytierDevice: device})
@@ -280,11 +293,20 @@ func (s *Service) DeviceUpdate(actor service.Actor, req DeviceUpdateRequest) ser
 		}
 		device.Enabled = *req.Enabled
 	}
+	if req.RotateSecret != nil && *req.RotateSecret {
+		secret, err := newDeviceSecret()
+		if err != nil {
+			logger.Logger.Errorf("轮换设备接入密钥失败, err: %v", err)
+			return service.Fail(constant.CodeEasytierDBError)
+		}
+		device.DeviceSecret = secret // 随 Update 落库；重启后旧配置握手即被拒
+		logger.Logger.Infof("EasyTier 设备接入密钥已轮换, api: %s, device: %d(%s)", actor.Path, device.ID, device.VirtualIP)
+	}
 	if err := s.deviceDao.Update(device); err != nil {
 		logger.Logger.Errorf("更新接入设备失败, err: %v", err)
 		return service.Fail(constant.CodeEasytierDBError)
 	}
-	if res := s.applyACLIfRunning(); res.Code != 200 {
+	if res := s.applyAfterDeviceChange(); res.Code != 200 {
 		return res
 	}
 	return service.Msg("easytier device updated", DeviceView{EasytierDevice: *device})
@@ -313,7 +335,7 @@ func (s *Service) DeviceDelete(actor service.Actor, req DeviceIDRequest) service
 		logger.Logger.Errorf("删除接入设备失败, err: %v", err)
 		return service.Fail(constant.CodeEasytierDBError)
 	}
-	if res := s.applyACLIfRunning(); res.Code != 200 {
+	if res := s.applyAfterDeviceChange(); res.Code != 200 {
 		return res
 	}
 	return service.Msg("easytier device deleted", nil)
@@ -341,7 +363,7 @@ func (s *Service) DeviceTransferAdmin(actor service.Actor, req DeviceIDRequest) 
 		return service.Fail(constant.CodeEasytierDBError)
 	}
 	logger.Logger.Infof("EasyTier 管理员设备已转移, api: %s, username: %s, device: %d(%s)", actor.Path, actor.Username, device.ID, device.VirtualIP)
-	if res := s.applyACLIfRunning(); res.Code != 200 {
+	if res := s.applyAfterDeviceChange(); res.Code != 200 {
 		return res
 	}
 	return service.Msg("easytier admin transferred", DeviceView{EasytierDevice: *device})
@@ -405,6 +427,11 @@ func (s *Service) ClientConfig(deviceID int) service.Result {
 		}
 		data.DeviceVirtualIP = device.VirtualIP
 		data.DeviceName = device.Name
+		// 客户端实际用的密钥是本设备独有密钥（buildConfig 已惰性补齐存量设备）；
+		// 卡片里展示它而不是全网共享密钥，照抄即可连上（管理员设备看自己的那把）
+		if device.DeviceSecret != "" {
+			data.NetworkSecret = device.DeviceSecret
+		}
 		data.Group = easytier.EffectiveGroupOf(easytier.Device{IsAdmin: device.IsAdmin, Group: device.Group})
 		data.IsAdminDevice = device.IsAdmin
 		// 有效端口按该设备所属网络组（管理口始终雕刻；管理员设备另行靠管理口专属规则访问管理口）

@@ -92,6 +92,11 @@ func (d *EasytierDeviceDAO) SetSubscribeToken(id int, token string) error {
 	return d.db.Model(&models.EasytierDevice{}).Where("id = ?", id).Update("subscribe_token", token).Error
 }
 
+// SetDeviceSecret 写入/轮换设备接入密钥（Hub 名册渲染唯一来源）
+func (d *EasytierDeviceDAO) SetDeviceSecret(id int, secret string) error {
+	return d.db.Model(&models.EasytierDevice{}).Where("id = ?", id).Update("device_secret", secret).Error
+}
+
 // UsedIPs 返回已占用的虚拟 IP 集合（含服务器 IP 由调用方补）
 func (d *EasytierDeviceDAO) UsedIPs() (map[string]bool, error) {
 	devices, err := d.List()

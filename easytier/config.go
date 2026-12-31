@@ -132,6 +132,9 @@ type Device struct {
 	IsAdmin   bool   // 第一个注册的设备，唯一可经隧道访问管理口的设备
 	Group     string // 所属网络组：GroupDefault / GroupAdmin（IsAdmin 时恒为管理员组）
 	Enabled   bool
+	// Secret 设备独有接入密钥（Hub 名册 peer_secrets 的条目）：仅启用设备进名册，
+	// 禁用/删除即移出名册，Hub 重启后该设备连握手都建不起来（吊销的密码学层）。
+	Secret string
 }
 
 // Settings 是落库的 EasyTier 服务器设置（不含密钥，密钥单独存放在运行时目录）。
@@ -591,6 +594,16 @@ func RenderConfig(c Config) (string, error) {
 	b.WriteString("\n[network_identity]\n")
 	fmt.Fprintf(&b, "network_name = %s\n", strconv.Quote(c.NetworkName))
 	fmt.Fprintf(&b, "network_secret = %s\n", strconv.Quote(c.NetworkSecret))
+	// 每设备密钥名册（fork 设备模式）：启用设备的虚拟 IP -> 设备密钥。
+	// Hub 在 Noise 握手时按客户端自报的虚拟 IP 选密钥互证，未登记/已吊销设备
+	// 根本建不起隧道。名册为空时不渲染该键，Hub 回退共享密钥身份（无启用设备可接）。
+	if roster, err := rosterLine(c.Devices); err != nil {
+		return "", err
+	} else if roster != "" {
+		fmt.Fprintf(&b, "peer_secrets = { %s }\n", roster)
+	}
+	b.WriteString("\n[secure_mode]\n")
+	b.WriteString("enabled = true\n")
 	b.WriteString("\n[flags]\n")
 	b.WriteString("# no_tun 强制 true：无特权用户态代理，不建 TUN 网卡、不需要 root\n")
 	b.WriteString("no_tun = true\n")
@@ -638,7 +651,47 @@ func RenderClientToml(hostname, ipv4WithPrefix, networkName, networkSecret, peer
 	b.WriteString("\n[[peer]]\n")
 	fmt.Fprintf(&b, "uri = %s\n", strconv.Quote(peerURI))
 	b.WriteString("\n[flags]\nbind_device = false\n")
+	// 设备模式必须走 Noise 安全握手（secure_mode），且密钥为本机独有设备密钥
+	b.WriteString("\n[secure_mode]\nenabled = true\n")
 	return b.String()
+}
+
+// rosterLine 把启用设备的接入密钥渲染成 Hub 名册（IP -> 密钥），按 IP 排序保证稳定输出。
+// 未启用设备不进名册（禁用即吊销到握手层）；密钥不合法时直接报错，绝不静默跳过。
+func rosterLine(devices []Device) (string, error) {
+	enabled := []Device{}
+	for _, d := range devices {
+		if !d.Enabled {
+			continue
+		}
+		if strings.TrimSpace(d.Secret) == "" {
+			continue
+		}
+		if err := ValidateSecret(d.Secret); err != nil {
+			return "", fmt.Errorf("设备 %s 的接入密钥不合法: %w", d.VirtualIP, err)
+		}
+		enabled = append(enabled, d)
+	}
+	for i := 0; i < len(enabled); i++ {
+		for j := i + 1; j < len(enabled); j++ {
+			if enabled[j].VirtualIP < enabled[i].VirtualIP {
+				enabled[i], enabled[j] = enabled[j], enabled[i]
+			}
+		}
+	}
+	parts := make([]string, 0, len(enabled))
+	for _, d := range enabled {
+		parts = append(parts, fmt.Sprintf("%s = %s", strconv.Quote(d.VirtualIP), strconv.Quote(d.Secret)))
+	}
+	return strings.Join(parts, ", "), nil
+}
+
+// effectiveSecret 返回管理员设备实际接入用的密钥（设备独有密钥优先、未生成时回退共享密钥）。
+func effectiveSecret(c Config, d *Device) string {
+	if d != nil && strings.TrimSpace(d.Secret) != "" {
+		return d.Secret
+	}
+	return c.NetworkSecret
 }
 
 // RenderAdminJoinInfo 渲染管理员接入信息文件内容（写入数据目录 easytier/admin-join.txt）。
@@ -647,6 +700,7 @@ func RenderClientToml(hostname, ipv4WithPrefix, networkName, networkSecret, peer
 // 只能落在运行时目录（0600）。普通玩家走默认网络组，用各自的连接参数，不使用本文件。
 func RenderAdminJoinInfo(c Config) string {
 	admin := c.AdminDevice()
+	adminSecret := effectiveSecret(c, admin)
 	adminTCP, adminUDP := c.EffectiveAdminPorts()
 	var b strings.Builder
 	b.WriteString("# EasyTier 管理员接入信息（面板自动生成，请勿手工修改；含网络密钥，妥善保管，勿外传）\n")
@@ -670,7 +724,8 @@ func RenderAdminJoinInfo(c Config) string {
 	fmt.Fprintf(&b, "管理员网络组端口(UDP): %s\n", PortsString(adminUDP))
 	b.WriteString("\n# ---- 组网加入参数 ----\n")
 	fmt.Fprintf(&b, "网络名: %s\n", c.NetworkName)
-	fmt.Fprintf(&b, "网络密钥: %s\n", c.NetworkSecret)
+	fmt.Fprintf(&b, "管理员设备密钥: %s\n", adminSecret)
+	b.WriteString("# 注意：新客户端不用全网共享密钥接入，必须用各自的设备密钥（管理员用上面这一把）；共享网络密钥仅 Hub 内部保留，不下发。\n")
 	peer := fmt.Sprintf("udp://<服务器公网IP或域名>:%d", c.ListenPort)
 	fmt.Fprintf(&b, "加入地址(peer): %s（把尖括号内替换为服务器公网 IP 或域名）\n", peer)
 
@@ -682,7 +737,8 @@ func RenderAdminJoinInfo(c Config) string {
 	b.WriteString("listeners = []\n")
 	b.WriteString("[network_identity]\n")
 	fmt.Fprintf(&b, "network_name = %s\n", strconv.Quote(c.NetworkName))
-	fmt.Fprintf(&b, "network_secret = %s\n", strconv.Quote(c.NetworkSecret))
+	fmt.Fprintf(&b, "network_secret = %s\n", strconv.Quote(adminSecret))
+	b.WriteString("[secure_mode]\nenabled = true\n")
 	b.WriteString("[[peer]]\n")
 	fmt.Fprintf(&b, "uri = %s\n", strconv.Quote(peer))
 	b.WriteString("[flags]\n")
@@ -696,7 +752,7 @@ func RenderAdminJoinInfo(c Config) string {
 	b.WriteString("# 说明：管理员端使用 TUN 接入才能直接打开上面的管理面板地址（建 TUN 通常需要管理员/root 权限）；服务器端是强制无 TUN，与客户端模式无关。\n")
 	if admin != nil {
 		b.WriteString("\n# ---- 命令行等价写法 ----\n")
-		fmt.Fprintf(&b, "easytier-core --ipv4 %s --network-name %s --network-secret %s --peer %s\n", admin.VirtualIP, c.NetworkName, c.NetworkSecret, peer)
+		fmt.Fprintf(&b, "easytier-core --ipv4 %s --network-name %s --network-secret %s --peer %s\n", admin.VirtualIP, c.NetworkName, adminSecret, peer)
 	}
 	return b.String()
 }

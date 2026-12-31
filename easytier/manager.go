@@ -251,6 +251,7 @@ func binaryCandidates(name string) []string {
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
 		dirs = append(dirs,
+			exeDir, // 打包部署：fork easytier-core 与面板可执行文件放同级目录
 			filepath.Join(exeDir, "easytier", "bin"),
 			filepath.Join(exeDir, "server", "bin"),
 			filepath.Join(exeDir, "..", "server", "bin"),
