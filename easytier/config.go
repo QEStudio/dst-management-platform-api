@@ -8,7 +8,7 @@
 //     私有模式、禁用 P2P 与各类打洞、禁用 UPnP/IPv6/出口节点；
 //   - ACL 三链默认 DROP，forward 链永远没有放行规则，客户端互访必被拦；
 //   - 内置防火墙：DMP 管理端口（-bind 端口）从两组放行端口中都雕刻掉，
-//     只允许第一个注册的设备（管理员设备）经隧道访问管理口，其余设备
+//     只允许默认管理员设备（面板启动时自动创建）经隧道访问管理口，其余设备
 //     即使管理口在放行 TCP 列表里也摸不到；RPC 管理口（回环)
 //     永远不进任何放行列表；
 //   - 网络组隔离：设备分入若干网络组（内置默认组/管理员组 + 面板自建组），
@@ -19,6 +19,7 @@
 package easytier
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"os"
@@ -150,16 +151,18 @@ type Device struct {
 
 // Settings 是落库的 EasyTier 服务器设置（不含密钥，密钥单独存放在运行时目录）。
 type Settings struct {
-	Enabled       bool
-	ListenPort    int
-	VirtualIP     string
-	NetworkName   string
-	TCPPorts      []string // 默认网络组已规范化的端口项："22" 或 "8000-9000"
-	UDPPorts      []string
-	AdminTCPPorts []string // 管理员网络组端口项
-	AdminUDPPorts []string
-	CorePath      string // 可选：easytier-core 显式路径，空则自动探测
-	RpcPortal     string // 强制回环地址
+	Enabled    bool
+	ListenPort int
+	VirtualIP  string
+	// VirtualPrefixLen 虚拟网段前缀长度：24 ≈ 253 台、20 ≈ 4094 台、16 ≈ 6.5 万台；0 按 24（老设置兼容）
+	VirtualPrefixLen int
+	NetworkName      string
+	TCPPorts         []string // 默认网络组已规范化的端口项："22" 或 "8000-9000"
+	UDPPorts         []string
+	AdminTCPPorts    []string // 管理员网络组端口项
+	AdminUDPPorts    []string
+	CorePath         string // 可选：easytier-core 显式路径，空则自动探测
+	RpcPortal        string // 强制回环地址
 	// WireGuard 门户（可选，默认关；见 wg.go）。WgPrivateKey 不落库：
 	// 由 Manager 从运行时目录的 .wgkey 读入后注入渲染，文件权限 0600。
 	WgEnabled    bool
@@ -279,31 +282,97 @@ func RemovePort(ports []string, port int) []string {
 	return out
 }
 
-// SubnetOf 由服务器虚拟 IP 推导客户端虚拟网段（强制 its /24，与模板默认一致）。
-func SubnetOf(ipStr string) (string, error) {
+// DefaultPrefixLen 默认虚拟网段前缀长度（/24 ≈ 253 台）。前缀越小网段越大：
+// /20 ≈ 4094 台、/16 ≈ 65534 台——地址不够时在面板设置里改大网段（改小前缀）即可，
+// 已登记设备的 IP 仍在新网段内、客户端配置里的掩码随订阅重新下发。
+const DefaultPrefixLen = 24
+
+// NormalizePrefixLen 把 0（未设置/老库）归一为默认 /24。
+func NormalizePrefixLen(p int) int {
+	if p <= 0 {
+		return DefaultPrefixLen
+	}
+	return p
+}
+
+// PrefixLen 返回本设置的虚拟网段前缀长度（0 按 DefaultPrefixLen）。
+func (s Settings) PrefixLen() int { return NormalizePrefixLen(s.VirtualPrefixLen) }
+
+// AddressCapacity 某前缀长度下可分配给接入设备的地址数（去掉网络地址、广播地址与服务器虚拟 IP）。
+func AddressCapacity(prefixLen int) int {
+	p := NormalizePrefixLen(prefixLen)
+	if p < 8 || p > 30 {
+		return 0
+	}
+	return (1 << (32 - p)) - 3
+}
+
+// SubnetOfPrefix 由服务器虚拟 IP 与前缀长度推导客户端虚拟网段（如 10.144.144.1 + /16 → 10.144.0.0/16）。
+func SubnetOfPrefix(ipStr string, prefixLen int) (string, error) {
 	ip := net.ParseIP(ipStr)
 	if ip == nil || ip.To4() == nil {
 		return "", fmt.Errorf("虚拟 IP %q 不是合法的 IPv4 地址", ipStr)
 	}
-	b := ip.To4()
-	return fmt.Sprintf("%d.%d.%d.0/24", b[0], b[1], b[2]), nil
+	p := NormalizePrefixLen(prefixLen)
+	if p < 8 || p > 30 {
+		return "", fmt.Errorf("虚拟网段前缀长度 /%d 不合法（允许 8-30）", p)
+	}
+	_, ipnet, err := net.ParseCIDR(fmt.Sprintf("%s/%d", ip.To4().String(), p))
+	if err != nil {
+		return "", fmt.Errorf("推导虚拟网段失败: %w", err)
+	}
+	return ipnet.String(), nil
 }
 
-// NextFreeIP 在虚拟网段内分配下一个空闲地址（从 .2 起，跳过服务器 IP 与已用 IP）。
-func NextFreeIP(serverIP string, used map[string]bool) (string, error) {
+// SubnetOf 由服务器虚拟 IP 推导客户端虚拟网段（默认 /24，与出厂模板一致）。
+func SubnetOf(ipStr string) (string, error) { return SubnetOfPrefix(ipStr, DefaultPrefixLen) }
+
+// ContainsIP 判断 ip 是否落在 CIDR 网段内。
+func ContainsIP(subnet, ipStr string) bool {
+	_, ipnet, err := net.ParseCIDR(subnet)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(ipStr)
+	return ip != nil && ipnet.Contains(ip)
+}
+
+// NextFreeIPPrefix 在虚拟网段内分配下一个空闲地址：从服务器 IP 的下一个地址起顺次寻找，
+// 绕回时从网段首个可用地址开始；跳过网络地址、广播地址、服务器 IP 与已用地址。
+// 大网段下已登记设备的地址不变、新设备从服务器地址之后依次排布。
+func NextFreeIPPrefix(serverIP string, prefixLen int, used map[string]bool) (string, error) {
 	ip := net.ParseIP(serverIP)
 	if ip == nil || ip.To4() == nil {
 		return "", fmt.Errorf("虚拟 IP %q 不是合法的 IPv4 地址", serverIP)
 	}
-	b := ip.To4()
+	subnet, err := SubnetOfPrefix(serverIP, prefixLen)
+	if err != nil {
+		return "", err
+	}
+	_, ipnet, _ := net.ParseCIDR(subnet)
+	base := binary.BigEndian.Uint32([]byte(ipnet.IP.To4()))
+	size := uint32(1) << (32 - NormalizePrefixLen(prefixLen))
+	server := binary.BigEndian.Uint32([]byte(ip.To4()))
 	used[serverIP] = true
-	for host := 2; host <= 254; host++ {
-		cand := fmt.Sprintf("%d.%d.%d.%d", b[0], b[1], b[2], host)
-		if !used[cand] {
-			return cand, nil
+	start := server - base + 1
+	for pass := 0; pass < 2; pass++ {
+		from, to := start, size-1 // [from, to) 内不含广播偏移 size-1
+		if pass == 1 {
+			from, to = 1, start
+		}
+		for off := from; off < to; off++ {
+			cand := net.IP([]byte{byte((base + off) >> 24), byte((base + off) >> 16), byte((base + off) >> 8), byte(base + off)}).String()
+			if !used[cand] {
+				return cand, nil
+			}
 		}
 	}
-	return "", fmt.Errorf("虚拟网段 %d.%d.%d.0/24 已没有空闲地址", b[0], b[1], b[2])
+	return "", fmt.Errorf("虚拟网段 %s 已没有空闲地址（容量 %d 台，可在设置里改大网段）", subnet, AddressCapacity(prefixLen))
+}
+
+// NextFreeIP 在默认 /24 虚拟网段内分配下一个空闲地址（从服务器 IP 后顺次寻找）。
+func NextFreeIP(serverIP string, used map[string]bool) (string, error) {
+	return NextFreeIPPrefix(serverIP, DefaultPrefixLen, used)
 }
 
 // RPCPort 从 RPCPortal（host:port）里取端口号，取不到返回 0。
@@ -322,7 +391,7 @@ func ValidateSettings(s Settings, mgmtPort int) error {
 	if s.ListenPort < 1 || s.ListenPort > 65535 {
 		return fmt.Errorf("接入监听端口 %d 不合法（须为 1-65535）", s.ListenPort)
 	}
-	if _, err := SubnetOf(s.VirtualIP); err != nil {
+	if _, err := SubnetOfPrefix(s.VirtualIP, s.PrefixLen()); err != nil {
 		return err
 	}
 	if ip := net.ParseIP(s.VirtualIP).To4(); ip != nil {
@@ -744,7 +813,7 @@ func cidr32(ip string) string { return ip + "/32" }
 // 与网络组隔离的附加规则（管理口仅管理员设备、双组端口按设备 /32 隔离、
 // 禁用设备整机 DROP）。
 func RenderConfig(c Config) (string, error) {
-	subnet, err := SubnetOf(c.VirtualIP)
+	subnet, err := SubnetOfPrefix(c.VirtualIP, c.PrefixLen())
 	if err != nil {
 		return "", err
 	}

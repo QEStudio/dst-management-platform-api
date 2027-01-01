@@ -161,7 +161,7 @@ func (s *Service) createDeviceInternal(actor service.Actor, req DeviceCreateRequ
 	if !ok {
 		return res
 	}
-	subnet, err := easytier.SubnetOf(setting.VirtualIP)
+	subnet, err := subnetOfSetting(setting)
 	if err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
@@ -189,9 +189,14 @@ func (s *Service) createDeviceInternal(actor service.Actor, req DeviceCreateRequ
 			return service.FailF(constant.CodeEasytierBadRequest, "指定的虚拟 IP 不合法")
 		}
 		virtualIP = ip.To4().String()
-		// 必须在同一 /24 且不是网络/广播地址、未被占用
-		prefix := subnet[:strings.LastIndex(subnet, ".")+1]
-		if !strings.HasPrefix(virtualIP, prefix) || strings.HasSuffix(virtualIP, ".0") || strings.HasSuffix(virtualIP, ".255") {
+		// 必须在虚拟网段内、不是网络/广播地址、未被占用
+		ip4 := ip.To4()
+		_, ipnet, _ := net.ParseCIDR(subnet)
+		broadcast := make(net.IP, 4)
+		for i := 0; i < 4; i++ {
+			broadcast[i] = ipnet.IP.To4()[i] | ^ipnet.Mask[i]
+		}
+		if !ipnet.Contains(ip4) || ip4.Equal(ipnet.IP.To4()) || ip4.Equal(broadcast) {
 			return service.FailF(constant.CodeEasytierBadRequest, "指定的虚拟 IP 不在服务器虚拟网段内")
 		}
 		if revokedIPs[virtualIP] {
@@ -201,7 +206,7 @@ func (s *Service) createDeviceInternal(actor service.Actor, req DeviceCreateRequ
 			return service.FailF(constant.CodeEasytierBadRequest, "指定的虚拟 IP 已被占用")
 		}
 	} else {
-		virtualIP, err = easytier.NextFreeIP(setting.VirtualIP, used)
+		virtualIP, err = easytier.NextFreeIPPrefix(setting.VirtualIP, setting.VirtualPrefixLen, used)
 		if err != nil {
 			return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 		}
@@ -272,7 +277,7 @@ func (s *Service) ensureDefaultAdminDevice(setting *models.EasytierSetting) (*mo
 	for ip := range revoked {
 		used[ip] = true
 	}
-	ip, err := easytier.NextFreeIP(setting.VirtualIP, used)
+	ip, err := easytier.NextFreeIPPrefix(setting.VirtualIP, setting.VirtualPrefixLen, used)
 	if err != nil {
 		return nil, false, err
 	}
@@ -327,7 +332,7 @@ type DeviceBatchCreateData struct {
 }
 
 // DeviceBatchCreate 一次创建多台设备（各自独立密钥/IP），名册只同步一次重启。
-// 虚拟网段为 /24，上限受可用地址约束（约 253 台），地址耗尽时在已创建数处停止并报错。
+// 上限受虚拟网段容量约束（设置的前缀长度决定，/24 时约 253 台、/16 时约 6.5 万台），地址耗尽时在已创建数处停止并报错。
 func (s *Service) DeviceBatchCreate(actor service.Actor, req DeviceBatchCreateRequest) service.Result {
 	if req.Count < 1 || req.Count > 500 {
 		return service.FailF(constant.CodeEasytierBadRequest, "批量创建数量须在 1-500 之间")
@@ -535,7 +540,7 @@ func (s *Service) ClientConfig(deviceID int) service.Result {
 		return service.FailF(constant.CodeEasytierConfigInvalid, err.Error())
 	}
 	effTCP, effUDP := cfg.EffectivePorts()
-	subnet, _ := easytier.SubnetOf(setting.VirtualIP)
+	subnet, _ := subnetOfSetting(setting)
 
 	data := ClientConfigData{
 		NetworkName: setting.NetworkName, NetworkSecret: secret,

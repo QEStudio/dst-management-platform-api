@@ -27,14 +27,15 @@ func (d *EasytierSettingDAO) initDefault() {
 		setting := models.EasytierSetting{
 			Enabled: true,
 			// 接入端口初值取启动时环境 SERVER_PORT（面板设置保存后以库里的为准，优先于环境）
-			ListenPort:    easytier.DefaultListenPortFromEnv(),
-			VirtualIP:     easytier.DefaultVirtualIP,
-			NetworkName:   easytier.DefaultNetworkName,
-			TCPPorts:      easytier.DefaultTCPPorts,
-			UDPPorts:      easytier.DefaultUDPPorts,
-			AdminTCPPorts: easytier.DefaultAdminTCPPorts,
-			AdminUDPPorts: easytier.DefaultAdminUDPPorts,
-			RpcPortal:     easytier.DefaultRPCPortal,
+			ListenPort:       easytier.DefaultListenPortFromEnv(),
+			VirtualIP:        easytier.DefaultVirtualIP,
+			VirtualPrefixLen: easytier.DefaultPrefixLen,
+			NetworkName:      easytier.DefaultNetworkName,
+			TCPPorts:         easytier.DefaultTCPPorts,
+			UDPPorts:         easytier.DefaultUDPPorts,
+			AdminTCPPorts:    easytier.DefaultAdminTCPPorts,
+			AdminUDPPorts:    easytier.DefaultAdminUDPPorts,
+			RpcPortal:        easytier.DefaultRPCPortal,
 		}
 		if err := d.db.Create(&setting).Error; err != nil {
 			panic("数据库初始化失败: " + err.Error())

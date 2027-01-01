@@ -42,11 +42,13 @@ func (EasytierGroup) TableName() string {
 // EasytierSetting 是 EasyTier Hub 服务器的单行设置（全表只保留一行，DAO 初始化时补默认值）。
 // 网络密钥不在库里：单独存放在数据目录 easytier/.secret（0600），与 server/start.sh 一致。
 type EasytierSetting struct {
-	ID          int    `gorm:"primaryKey;not null;column:id" json:"id"`
-	Enabled     bool   `gorm:"column:enabled;default:true" json:"enabled"` // 面板启动时是否自动拉起服务器
-	ListenPort  int    `gorm:"column:listen_port;default:11010" json:"listenPort"`
-	VirtualIP   string `gorm:"column:virtual_ip;default:10.144.144.1" json:"virtualIP"`
-	NetworkName string `gorm:"column:network_name;default:easylan" json:"networkName"`
+	ID         int    `gorm:"primaryKey;not null;column:id" json:"id"`
+	Enabled    bool   `gorm:"column:enabled;default:true" json:"enabled"` // 面板启动时是否自动拉起服务器
+	ListenPort int    `gorm:"column:listen_port;default:11010" json:"listenPort"`
+	VirtualIP  string `gorm:"column:virtual_ip;default:10.144.144.1" json:"virtualIP"`
+	// VirtualPrefixLen 虚拟网段前缀长度（24≈253 台 / 20≈4094 台 / 16≈6.5 万台），改大网段即得更多地址；老库为 0 表示 /24
+	VirtualPrefixLen int    `gorm:"column:virtual_prefix_len;default:24" json:"virtualPrefixLen"`
+	NetworkName      string `gorm:"column:network_name;default:easylan" json:"networkName"`
 	// 端口列同组表：不设 gorm 默认，空字符串合法（不放行），初值由 DAO 显式写入
 	TCPPorts      string `gorm:"column:tcp_ports" json:"tcpPorts"`            // 默认网络组 TCP 放行（镜像）
 	UDPPorts      string `gorm:"column:udp_ports" json:"udpPorts"`            // 默认网络组 UDP 放行（镜像）
@@ -99,7 +101,7 @@ func (EasytierDevice) TableName() string {
 // EasytierRevokedIP 是已删除（吊销）设备的虚拟 IP 墓碑：设备删除后其 IP 不得再次分配
 // 给新设备——被吊销客户端手里仍持有旧 IP 的配置（网络密钥全网共享），IP 一旦被复用给
 // 其他组的新设备，旧配置即会获得新设备的组放行端口，吊销形同虚设。墓碑只增不删
-// （虚拟网段 /24 共 253 个地址，足够长期使用）
+// （虚拟网段容量由设置的前缀长度决定，/24 时 253 个、/16 时约 6.5 万个）
 type EasytierRevokedIP struct {
 	ID        int       `gorm:"primaryKey;not null;column:id" json:"id"`
 	VirtualIP string    `gorm:"column:virtual_ip;uniqueIndex" json:"virtualIP"`

@@ -234,7 +234,7 @@ func wgPortalSection(c Config) (string, error) {
 	if err := ValidateWgSettings(c.Settings); err != nil {
 		return "", err
 	}
-	subnet, err := SubnetOf(c.VirtualIP)
+	subnet, err := SubnetOfPrefix(c.VirtualIP, c.PrefixLen())
 	if err != nil {
 		return "", err
 	}

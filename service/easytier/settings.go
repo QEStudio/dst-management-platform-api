@@ -1,6 +1,7 @@
 package easytier
 
 import (
+	"fmt"
 	"os"
 	"strings"
 
@@ -17,17 +18,19 @@ import (
 // 不再经本接口下发；保留字段兼容旧版前端整表提交）。
 // NetworkSecret 非空才改（只写不回读）：改网络密码会让已接入客户端失效，须同步更新客户端。
 type SettingsRequest struct {
-	Enabled       bool   `json:"enabled"`
-	ListenPort    int    `json:"listenPort"`
-	VirtualIP     string `json:"virtualIP"`
-	NetworkName   string `json:"networkName"`
-	NetworkSecret string `json:"networkSecret"`
-	TCPPorts      string `json:"tcpPorts"`      // 默认网络组 TCP
-	UDPPorts      string `json:"udpPorts"`      // 默认网络组 UDP
-	AdminTCPPorts string `json:"adminTcpPorts"` // 管理员网络组 TCP
-	AdminUDPPorts string `json:"adminUdpPorts"` // 管理员网络组 UDP
-	CorePath      string `json:"corePath"`
-	RpcPortal     string `json:"rpcPortal"`
+	Enabled    bool   `json:"enabled"`
+	ListenPort int    `json:"listenPort"`
+	VirtualIP  string `json:"virtualIP"`
+	// VirtualPrefixLen 虚拟网段前缀长度（24≈253 台 / 20≈4094 台 / 16≈6.5 万台）；0 表示保持库内原值
+	VirtualPrefixLen int    `json:"virtualPrefixLen"`
+	NetworkName      string `json:"networkName"`
+	NetworkSecret    string `json:"networkSecret"`
+	TCPPorts         string `json:"tcpPorts"`      // 默认网络组 TCP
+	UDPPorts         string `json:"udpPorts"`      // 默认网络组 UDP
+	AdminTCPPorts    string `json:"adminTcpPorts"` // 管理员网络组 TCP
+	AdminUDPPorts    string `json:"adminUdpPorts"` // 管理员网络组 UDP
+	CorePath         string `json:"corePath"`
+	RpcPortal        string `json:"rpcPortal"`
 	// WireGuard 门户（可选，默认关）：WgPort=0 表示接入端口+1。服务端私钥不经此接口保存（只存运行时 .wgkey）
 	WgEnabled bool `json:"wgEnabled"`
 	WgPort    int  `json:"wgPort"`
@@ -37,7 +40,8 @@ type SettingsRequest struct {
 type SettingsView struct {
 	models.EasytierSetting
 	VirtualSubnet          string `json:"virtualSubnet"`
-	NoTun                  bool   `json:"noTun"` // 恒为 true，前端只能展示不能改
+	VirtualCapacity        int    `json:"virtualCapacity"` // 当前虚拟网段可分配的设备地址数（按前缀长度）
+	NoTun                  bool   `json:"noTun"`           // 恒为 true，前端只能展示不能改
 	MgmtPort               int    `json:"mgmtPort"`
 	EffectiveTCPPorts      string `json:"effectiveTcpPorts"` // 默认网络组：管理口已雕刻后的列表
 	EffectiveUDPPorts      string `json:"effectiveUdpPorts"`
@@ -55,8 +59,9 @@ type SettingsView struct {
 
 func (s *Service) toView(setting *models.EasytierSetting) SettingsView {
 	view := SettingsView{EasytierSetting: *setting, NoTun: true, MgmtPort: s.mgmtPort, RuntimeDir: s.mgr.RuntimeDir(), AdminJoinFile: s.mgr.AdminJoinFile(), ListenPortEnvDefault: easytier.DefaultListenPortFromEnv(), EffectiveWgPort: wgPortOf(setting)}
-	if subnet, err := easytier.SubnetOf(setting.VirtualIP); err == nil {
+	if subnet, err := subnetOfSetting(setting); err == nil {
 		view.VirtualSubnet = subnet
+		view.VirtualCapacity = easytier.AddressCapacity(setting.VirtualPrefixLen)
 	}
 	if tcpPorts, err := easytier.ParsePorts(setting.TCPPorts); err == nil {
 		if udpPorts, err := easytier.ParsePorts(setting.UDPPorts); err == nil {
@@ -125,6 +130,9 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 	newSetting.Enabled = req.Enabled
 	newSetting.ListenPort = req.ListenPort
 	newSetting.VirtualIP = strings.TrimSpace(req.VirtualIP)
+	if req.VirtualPrefixLen != 0 {
+		newSetting.VirtualPrefixLen = req.VirtualPrefixLen
+	}
 	newSetting.NetworkName = strings.TrimSpace(req.NetworkName)
 	newSetting.TCPPorts = easytier.PortsString(tcpPorts)
 	newSetting.UDPPorts = easytier.PortsString(udpPorts)
@@ -136,22 +144,45 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 	newSetting.WgPort = req.WgPort
 
 	etSettings := easytier.Settings{
-		Enabled:       newSetting.Enabled,
-		ListenPort:    newSetting.ListenPort,
-		VirtualIP:     newSetting.VirtualIP,
-		NetworkName:   newSetting.NetworkName,
-		TCPPorts:      tcpPorts,
-		UDPPorts:      udpPorts,
-		AdminTCPPorts: adminTCPPorts,
-		AdminUDPPorts: adminUDPPorts,
-		CorePath:      newSetting.CorePath,
-		RpcPortal:     newSetting.RpcPortal,
-		WgEnabled:     newSetting.WgEnabled,
-		WgPort:        newSetting.WgPort,
+		Enabled:          newSetting.Enabled,
+		ListenPort:       newSetting.ListenPort,
+		VirtualIP:        newSetting.VirtualIP,
+		VirtualPrefixLen: newSetting.VirtualPrefixLen,
+		NetworkName:      newSetting.NetworkName,
+		TCPPorts:         tcpPorts,
+		UDPPorts:         udpPorts,
+		AdminTCPPorts:    adminTCPPorts,
+		AdminUDPPorts:    adminUDPPorts,
+		CorePath:         newSetting.CorePath,
+		RpcPortal:        newSetting.RpcPortal,
+		WgEnabled:        newSetting.WgEnabled,
+		WgPort:           newSetting.WgPort,
 	}
 	if err := easytier.ValidateSettings(etSettings, s.mgmtPort); err != nil {
 		logger.Logger.Infof("EasyTier 设置参数错误, api: %s, err: %v", actor.Path, err)
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+	}
+	// 网段变更护栏：改前缀长度（或服务器虚拟 IP）后，已登记设备地址必须仍在新网段内，
+	// 否则这些设备的隧道地址与 Hub 网段不一致会直接失效——先挡住并说明（放宽大网段恒安全）。
+	if easytier.NormalizePrefixLen(newSetting.VirtualPrefixLen) != easytier.NormalizePrefixLen(old.VirtualPrefixLen) || newSetting.VirtualIP != old.VirtualIP {
+		newSubnet, serr := subnetOfSetting(&newSetting)
+		if serr != nil {
+			return service.FailF(constant.CodeEasytierBadRequest, serr.Error())
+		}
+		devices, derr := s.deviceDao.List()
+		if derr != nil {
+			logger.Logger.Errorf("校验虚拟网段变更失败, err: %v", derr)
+			return service.Fail(constant.CodeEasytierDBError)
+		}
+		outside := 0
+		for _, d := range devices {
+			if !easytier.ContainsIP(newSubnet, d.VirtualIP) {
+				outside++
+			}
+		}
+		if outside > 0 {
+			return service.FailF(constant.CodeEasytierBadRequest, fmt.Sprintf("新虚拟网段 %s 不包含 %d 台已登记设备的地址：请先删除这些设备，或选择更大的网段（更小的前缀长度）", newSubnet, outside))
+		}
 	}
 	// 先把新设置编译成渲染输入验证端口/密钥等渲染期约束，编译过了才落库
 	cfg, err := s.buildConfig(&newSetting)
@@ -212,6 +243,7 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 		restart := secretChanged ||
 			old.ListenPort != newSetting.ListenPort ||
 			old.VirtualIP != newSetting.VirtualIP ||
+			easytier.NormalizePrefixLen(old.VirtualPrefixLen) != easytier.NormalizePrefixLen(newSetting.VirtualPrefixLen) ||
 			old.NetworkName != newSetting.NetworkName ||
 			old.CorePath != newSetting.CorePath ||
 			old.RpcPortal != newSetting.RpcPortal ||

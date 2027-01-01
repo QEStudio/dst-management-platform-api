@@ -117,7 +117,7 @@ func (s *Service) SubscribeConfig(token, peerHost, format string) (string, int) 
 		logger.Logger.Errorf("订阅下发读取设备密钥失败, err: %v", err)
 		return "", 500
 	}
-	subnet, err := easytier.SubnetOf(setting.VirtualIP)
+	subnet, err := subnetOfSetting(setting)
 	if err != nil {
 		return "", 500
 	}
@@ -170,7 +170,7 @@ func (s *Service) renderWgShareURIForDevice(device *models.EasytierDevice, setti
 	if err != nil {
 		return "", err
 	}
-	subnet, err := easytier.SubnetOf(setting.VirtualIP)
+	subnet, err := subnetOfSetting(setting)
 	if err != nil {
 		return "", err
 	}
@@ -296,7 +296,7 @@ func (s *Service) GroupSubscribeConfig(token, peerHost, format string) (string, 
 		if wgMode {
 			uri, err = s.renderWgShareURIForDevice(&d, setting, peerHost, remark)
 		} else {
-			subnet, serr := easytier.SubnetOf(setting.VirtualIP)
+			subnet, serr := subnetOfSetting(setting)
 			if serr != nil {
 				return "", 500
 			}

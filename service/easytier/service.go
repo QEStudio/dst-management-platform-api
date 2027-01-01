@@ -100,6 +100,11 @@ func wgPortOf(setting *models.EasytierSetting) int {
 	return easytier.Settings{ListenPort: setting.ListenPort, WgEnabled: setting.WgEnabled, WgPort: setting.WgPort}.EffectiveWgPort()
 }
 
+// subnetOfSetting 按设置的虚拟 IP + 前缀长度推导虚拟网段（老库前缀为 0 时按 /24）
+func subnetOfSetting(setting *models.EasytierSetting) (string, error) {
+	return easytier.SubnetOfPrefix(setting.VirtualIP, setting.VirtualPrefixLen)
+}
+
 // buildConfig 把库里的设置 + 密钥 + 设备登记拼成渲染输入
 func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config, error) {
 	secret, err := s.mgr.EnsureSecret()
@@ -140,19 +145,20 @@ func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config,
 	}
 	cfg := easytier.Config{
 		Settings: easytier.Settings{
-			Enabled:       setting.Enabled,
-			ListenPort:    setting.ListenPort,
-			VirtualIP:     setting.VirtualIP,
-			NetworkName:   setting.NetworkName,
-			TCPPorts:      tcpPorts,
-			UDPPorts:      udpPorts,
-			AdminTCPPorts: adminTCPPorts,
-			AdminUDPPorts: adminUDPPorts,
-			CorePath:      setting.CorePath,
-			RpcPortal:     setting.RpcPortal,
-			WgEnabled:     setting.WgEnabled,
-			WgPort:        setting.WgPort,
-			WgPrivateKey:  wgKey,
+			Enabled:          setting.Enabled,
+			ListenPort:       setting.ListenPort,
+			VirtualIP:        setting.VirtualIP,
+			VirtualPrefixLen: setting.VirtualPrefixLen,
+			NetworkName:      setting.NetworkName,
+			TCPPorts:         tcpPorts,
+			UDPPorts:         udpPorts,
+			AdminTCPPorts:    adminTCPPorts,
+			AdminUDPPorts:    adminUDPPorts,
+			CorePath:         setting.CorePath,
+			RpcPortal:        setting.RpcPortal,
+			WgEnabled:        setting.WgEnabled,
+			WgPort:           setting.WgPort,
+			WgPrivateKey:     wgKey,
 		},
 		NetworkSecret: secret,
 		MgmtPort:      s.mgmtPort,
