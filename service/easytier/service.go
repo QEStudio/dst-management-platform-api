@@ -63,6 +63,11 @@ func (s *Service) Autostart() error {
 	if !setting.Enabled {
 		return nil
 	}
+	// 默认管理员设备随启动自动创建（存量库已有管理员时不动），并在启动日志打印其订阅
+	adminDevice, _, err := s.ensureDefaultAdminDevice(setting)
+	if err != nil {
+		return fmt.Errorf("确保默认管理员设备失败: %w", err)
+	}
 	cfg, err := s.buildConfig(setting)
 	if err != nil {
 		return err
@@ -72,6 +77,7 @@ func (s *Service) Autostart() error {
 	}
 	s.syncExitProxyEnv(cfg)
 	logger.Logger.Infof("EasyTier 服务器随面板启动: 虚拟IP=%s 接入 udp://0.0.0.0:%d 网络=%s", cfg.VirtualIP, cfg.ListenPort, cfg.NetworkName)
+	s.logAdminSubscribeInfo(adminDevice)
 	if cfg.WgEnabled {
 		logger.Logger.Infof("EasyTier WireGuard 门户随面板启动: udp://0.0.0.0:%d（具名客户端入网，标准 WG 客户端导入每设备一份 .conf）", cfg.EffectiveWgPort())
 	}

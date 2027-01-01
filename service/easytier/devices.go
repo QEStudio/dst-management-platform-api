@@ -39,7 +39,7 @@ type DeviceListData struct {
 }
 
 // DeviceCreateRequest 登记设备入参；VirtualIP 留空自动分配网段内下一个空闲地址；
-// Group 留空按默认网络组（第一个登记的设备强制为管理员网络组 + 管理员设备）
+// Group 留空按默认网络组（登记设备永不自动成为管理员；管理员设备由面板启动时默认创建）
 type DeviceCreateRequest struct {
 	Name      string `json:"name"`
 	Remark    string `json:"remark"`
@@ -142,7 +142,7 @@ func (s *Service) DevicesList() service.Result {
 	return service.Success(DeviceListData{Devices: views, UnregisteredPeers: unregistered, Running: running})
 }
 
-// DeviceCreate 登记一台接入设备并自动分配虚拟 IP；登记表里第一个设备即管理员设备。
+// DeviceCreate 登记一台接入设备并自动分配虚拟 IP；管理员设备不由登记产生（见 ensureDefaultAdminDevice）。
 func (s *Service) DeviceCreate(actor service.Actor, req DeviceCreateRequest) service.Result {
 	return s.createDeviceInternal(actor, req, true)
 }
@@ -207,11 +207,6 @@ func (s *Service) createDeviceInternal(actor service.Actor, req DeviceCreateRequ
 		}
 	}
 
-	count, err := s.deviceDao.CountDevices()
-	if err != nil {
-		logger.Logger.Errorf("统计接入设备失败, err: %v", err)
-		return service.Fail(constant.CodeEasytierDBError)
-	}
 	group := strings.TrimSpace(req.Group)
 	if group == "" {
 		group = easytier.GroupDefault
@@ -222,9 +217,6 @@ func (s *Service) createDeviceInternal(actor service.Actor, req DeviceCreateRequ
 	}
 	if !s.groupExists(group) {
 		return service.FailF(constant.CodeEasytierBadRequest, "网络组不存在，请先在网络组卡片里新建该组")
-	}
-	if count == 0 {
-		group = easytier.GroupAdmin // 第一个登记的设备是管理员设备，恒属管理员网络组
 	}
 	deviceSecret, err := newDeviceSecret()
 	if err != nil {
@@ -239,7 +231,7 @@ func (s *Service) createDeviceInternal(actor service.Actor, req DeviceCreateRequ
 	}
 	device := models.EasytierDevice{
 		Name: strings.TrimSpace(req.Name), VirtualIP: virtualIP,
-		IsAdmin: count == 0, Group: group, Enabled: true, Remark: remark,
+		IsAdmin: false, Group: group, Enabled: true, Remark: remark,
 		DeviceSecret: deviceSecret, SubscribeToken: subToken,
 	}
 	if err := s.deviceDao.Create(&device); err != nil {
@@ -253,6 +245,71 @@ func (s *Service) createDeviceInternal(actor service.Actor, req DeviceCreateRequ
 		}
 	}
 	return service.Msg("easytier device created", DeviceView{EasytierDevice: device})
+}
+
+// ensureDefaultAdminDevice 确保存在管理员设备（面板启动/手动启动 Hub 时调用）：
+// 库中已有管理员设备（存量首设备管理员或转移后的管理员）时原样返回，
+// 没有时创建默认管理员设备 admin（管理员组、独立密钥、自动分配 IP）。
+// 登记设备不再自动成为管理员——管理员恒为这台默认设备，转移只能通过显式操作。
+func (s *Service) ensureDefaultAdminDevice(setting *models.EasytierSetting) (*models.EasytierDevice, bool, error) {
+	devices, err := s.deviceDao.List()
+	if err != nil {
+		return nil, false, err
+	}
+	used := map[string]bool{setting.VirtualIP: true}
+	usedNames := map[string]bool{}
+	for i := range devices {
+		if devices[i].IsAdmin {
+			return &devices[i], false, nil
+		}
+		used[devices[i].VirtualIP] = true
+		usedNames[devices[i].Name] = true
+	}
+	revoked, err := s.deviceDao.RevokedIPs()
+	if err != nil {
+		return nil, false, err
+	}
+	for ip := range revoked {
+		used[ip] = true
+	}
+	ip, err := easytier.NextFreeIP(setting.VirtualIP, used)
+	if err != nil {
+		return nil, false, err
+	}
+	name := "admin"
+	for seq := 2; usedNames[name]; seq++ {
+		name = fmt.Sprintf("admin-%d", seq)
+	}
+	secret, err := newDeviceSecret()
+	if err != nil {
+		return nil, false, err
+	}
+	token, err := s.newSubscribeToken()
+	if err != nil {
+		return nil, false, err
+	}
+	device := models.EasytierDevice{
+		Name: name, VirtualIP: ip, IsAdmin: true, Group: easytier.GroupAdmin,
+		Enabled: true, Remark: "面板默认管理员设备（随面板启动自动创建，管理组订阅对应设备）",
+		DeviceSecret: secret, SubscribeToken: token,
+	}
+	if err := s.deviceDao.Create(&device); err != nil {
+		return nil, false, err
+	}
+	logger.Logger.Infof("EasyTier 默认管理员设备已创建: name=%s 虚拟IP=%s（管理员组）", device.Name, device.VirtualIP)
+	return &device, true, nil
+}
+
+// logAdminSubscribeInfo 在 Hub 启动后把管理员组订阅与管理员设备订阅打到启动日志，
+// 供机主在没有面板时也能取到管理接入方式（完整链接：把 <服务器IP>:<接入端口> 拼在路径前）。
+func (s *Service) logAdminSubscribeInfo(admin *models.EasytierDevice) {
+	if admin != nil && admin.SubscribeToken != "" {
+		logger.Logger.Infof("EasyTier 管理员设备订阅: /v3/easytier/subscribe/%s （完整链接: http://<服务器IP>:<接入端口>/v3/easytier/subscribe/%s）", admin.SubscribeToken, admin.SubscribeToken)
+	}
+	if group, err := s.groupDao.GetByName(easytier.GroupAdmin); err == nil && group.SubscribeToken != "" {
+		logger.Logger.Infof("EasyTier 管理员组订阅: /v3/easytier/subscribe-group/%s （完整链接: http://<服务器IP>:<接入端口>/v3/easytier/subscribe-group/%s）", group.SubscribeToken, group.SubscribeToken)
+	}
+	logger.Logger.Infof("EasyTier 管理员接入信息文件: 数据目录 easytier/admin-join.txt")
 }
 
 // DeviceBatchCreateRequest 批量创建设备入参：按前缀自动编号命名（prefix-001…）

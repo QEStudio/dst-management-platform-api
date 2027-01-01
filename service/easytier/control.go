@@ -41,6 +41,11 @@ func (s *Service) Start(actor service.Actor) service.Result {
 	if !ok {
 		return res
 	}
+	adminDevice, _, err := s.ensureDefaultAdminDevice(setting)
+	if err != nil {
+		logger.Logger.Errorf("确保默认管理员设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
 	cfg, err := s.buildConfig(setting)
 	if err != nil {
 		return service.FailF(constant.CodeEasytierStartFail, err.Error())
@@ -50,6 +55,7 @@ func (s *Service) Start(actor service.Actor) service.Result {
 		return classifyStartErr(err)
 	}
 	s.syncExitProxyEnv(cfg)
+	s.logAdminSubscribeInfo(adminDevice)
 	return service.Msg("easytier started", s.mgr.Status())
 }
 

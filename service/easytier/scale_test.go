@@ -78,14 +78,15 @@ func TestScaleHundredsOfClients(t *testing.T) {
 		}
 		ips[d.VirtualIP] = true
 	}
+	// 登记设备永不自动成为管理员：250 台普通设备无一管理员
 	adminCount := 0
 	for _, d := range devices {
 		if d.IsAdmin {
 			adminCount++
 		}
 	}
-	if adminCount != 1 {
-		t.Fatalf("admin device count = %d, want 1", adminCount)
+	if adminCount != 0 {
+		t.Fatalf("registered devices unexpectedly include %d admins, want 0", adminCount)
 	}
 
 	settingNow, _ := svc.settingDao.Get()
@@ -107,7 +108,7 @@ func TestScaleHundredsOfClients(t *testing.T) {
 	}
 	t.Logf("rendered hub config bytes = %d", len(out))
 
-	// 组订阅：default 组应下发除管理员外的 249 行
+	// 组订阅：default 组下发全部 250 行（管理员由 ensureDefaultAdminDevice 单独创建，不在登记范围内）
 	grp, err := svc.groupDao.GetByName(et.GroupDefault)
 	if err != nil {
 		t.Fatal(err)
@@ -121,10 +122,10 @@ func TestScaleHundredsOfClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Count(strings.TrimSpace(string(raw)), "\n") + 1
-	if lines != total-1 {
-		t.Fatalf("group subscribe lines = %d, want %d", lines, total-1)
+	if lines != total {
+		t.Fatalf("group subscribe lines = %d, want %d", lines, total)
 	}
-	t.Logf("group subscribe lines = %d (admin excluded)", lines)
+	t.Logf("group subscribe lines = %d", lines)
 
 	// 管理操作：禁用 20 台、轮换 10 台密钥、删除 10 台
 	secretBefore := map[int]string{}
@@ -187,6 +188,23 @@ func TestScaleHundredsOfClients(t *testing.T) {
 		t.Fatalf("revoked tombstones = %d, want 10", len(revoked))
 	}
 	t.Logf("scale test ok: %d created, %d enabled in roster", total, enabledCount)
+
+	// 默认管理员设备：启动路径确保创建且幂等（近满网段时 IP 仍可分配——本测试禁用/删除腾出的地址中取未入墓碑者）
+	admin1, created, err := svc.ensureDefaultAdminDevice(settingNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created || !admin1.IsAdmin || admin1.Group != "admin" || admin1.DeviceSecret == "" || admin1.SubscribeToken == "" {
+		t.Fatalf("default admin = %+v created=%v", admin1, created)
+	}
+	admin2, created2, err := svc.ensureDefaultAdminDevice(settingNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created2 || admin2.ID != admin1.ID {
+		t.Fatalf("ensureDefaultAdminDevice not idempotent: %+v vs %+v", admin1, admin2)
+	}
+	t.Logf("default admin device ok: name=%s ip=%s", admin1.Name, admin1.VirtualIP)
 }
 
 // TestBatchCreateDevices 批量创建：一次建多台各自独立密钥，二次批量命名不与已有重名。
