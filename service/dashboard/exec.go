@@ -9,7 +9,6 @@ import (
 	"dst-management-platform-api/logger"
 	"dst-management-platform-api/service"
 	"dst-management-platform-api/utils"
-	"fmt"
 	"strconv"
 	"time"
 )
@@ -85,7 +84,7 @@ func (s *Service) ExecGame(actor service.Actor, execType string, roomID, worldID
 				logger.Logger.Info("已有游戏安装或更新任务在跑，跳过控制台更新")
 				return
 			}
-			updateCmd := fmt.Sprintf("cd ~/steamcmd && ./steamcmd.sh +login anonymous +force_install_dir ~/dst +app_update 343050 validate +quit")
+			updateCmd := "bash ./manual_update.sh"
 			func() {
 				defer cache.GameTask.Release()
 				_ = utils.BashCMD(updateCmd)

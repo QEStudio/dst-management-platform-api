@@ -89,6 +89,30 @@ func GenerateDefaultFile() {
 			logger.Logger.Errorf("生成手动安装脚本失败, err: %v", err)
 			panic("生成手动安装脚本失败")
 		}
+
+		// 无特权安装脚本副本（专用仓库 dst-no-privileges-install-script 的内置副本）：
+		// manual_install.sh / manual_update.sh 优先用工作目录下专用仓库的 checkout，
+		// 缺失时用这份副本（只写工作目录、不跑 apt/dpkg，适配只读根文件系统容器）
+		err = CopyEmbeddedFiles(Shell, "shell/no-privileges", "./.no-privileges", "", "install.sh")
+		if err != nil {
+			logger.Logger.Errorf("生成无特权安装脚本失败, err: %v", err)
+			panic("生成无特权安装脚本失败")
+		}
+		err = CopyEmbeddedFiles(Shell, "shell/no-privileges/bootstrap", "./.no-privileges/bootstrap", "", "fetch-linux-amd64")
+		if err != nil {
+			logger.Logger.Errorf("生成无特权安装下载器失败, err: %v", err)
+			panic("生成无特权安装下载器失败")
+		}
+		err = utils.ChangeFileMode("./.no-privileges/bootstrap/fetch-linux-amd64", 0755)
+		if err != nil {
+			logger.Logger.Errorf("下载器添加权限失败, err: %v", err)
+			panic("下载器添加权限失败")
+		}
+		err = CopyEmbeddedFiles(Shell, "shell/no-privileges/lib", "./.no-privileges/lib", "", "certpreload64.so")
+		if err != nil {
+			logger.Logger.Errorf("生成无特权安装预加载库失败, err: %v", err)
+			panic("生成无特权安装预加载库失败")
+		}
 	}
 
 	//install chmod

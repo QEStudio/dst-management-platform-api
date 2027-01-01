@@ -616,7 +616,7 @@ func (s *Service) executeUpdateGame(scope *Scope, params map[string]any) error {
 	}
 	defer cache.GameTask.Release()
 
-	updateCmd := "cd ~/steamcmd && ./steamcmd.sh +login anonymous +force_install_dir ~/dst +app_update 343050 validate +quit"
+	updateCmd := "bash ./manual_update.sh"
 	if err := utils.BashCMD(updateCmd); err != nil {
 		return fmt.Errorf("更新游戏失败: %w", err)
 	}

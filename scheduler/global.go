@@ -198,7 +198,7 @@ func GameUpdate(enable bool, restart bool) {
 			return
 		}
 
-		updateCmd := fmt.Sprintf("cd ~/steamcmd && ./steamcmd.sh +login anonymous +force_install_dir ~/dst +app_update 343050 validate +quit")
+		updateCmd := "bash ./manual_update.sh"
 		func() {
 			// 用 defer 释放，脚本异常退出（含 panic）时也不会把锁留在进程里
 			defer cache.GameTask.Release()
