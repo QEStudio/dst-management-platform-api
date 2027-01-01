@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"os"
+	"sort"
 	"strings"
 	"sync"
 
@@ -68,6 +70,7 @@ func (s *Service) Autostart() error {
 	if err := s.mgr.Start(cfg); err != nil {
 		return err
 	}
+	s.syncExitProxyEnv(cfg)
 	logger.Logger.Infof("EasyTier 服务器随面板启动: 虚拟IP=%s 接入 udp://0.0.0.0:%d 网络=%s", cfg.VirtualIP, cfg.ListenPort, cfg.NetworkName)
 	if cfg.WgEnabled {
 		logger.Logger.Infof("EasyTier WireGuard 门户随面板启动: udp://0.0.0.0:%d（具名客户端入网，标准 WG 客户端导入每设备一份 .conf）", cfg.EffectiveWgPort())
@@ -155,14 +158,44 @@ func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config,
 		if err != nil {
 			return easytier.Config{}, fmt.Errorf("生成设备 %s 接入密钥失败: %w", d.VirtualIP, err)
 		}
-		cfg.Devices = append(cfg.Devices, easytier.Device{
+		view := easytier.Device{
 			ID: d.ID, Name: d.Name, VirtualIP: d.VirtualIP, IsAdmin: d.IsAdmin,
 			Group:   easytier.EffectiveGroupOf(easytier.Device{IsAdmin: d.IsAdmin, Group: d.Group}),
 			Enabled: d.Enabled,
 			Secret:  secret,
-		})
+		}
+		cfg.Devices = append(cfg.Devices, view)
+		// 代理组启用设备进入 Hub 出口名单（虚拟 IP 排序保证渲染稳定）
+		if view.Enabled && view.Group == easytier.GroupProxy {
+			cfg.ExitNodes = append(cfg.ExitNodes, view.VirtualIP)
+		}
+	}
+	sort.Strings(cfg.ExitNodes)
+	if len(cfg.ExitNodes) > 0 {
+		cfg.ExitSocks5Portal = easytier.ExitSocks5Portal
 	}
 	return cfg, nil
+}
+
+// syncExitProxyEnv 代理出口就绪后让面板进程自身的下载流量走 Hub 回环 SOCKS5
+// （steamcmd 经 BashCMD 继承面板环境、Go http 默认客户端走 ProxyFromEnvironment，
+// 两者都吃 ALL_PROXY）。用户已显式设置 ALL_PROXY 时不覆盖。
+func (s *Service) syncExitProxyEnv(cfg easytier.Config) {
+	if len(cfg.ExitNodes) == 0 {
+		return
+	}
+	portal := cfg.ExitSocks5Portal
+	if portal == "" {
+		portal = easytier.ExitSocks5Portal
+	}
+	proxyURL := "socks5://" + portal
+	if os.Getenv("ALL_PROXY") == "" {
+		_ = os.Setenv("ALL_PROXY", proxyURL)
+	}
+	if os.Getenv("all_proxy") == "" {
+		_ = os.Setenv("all_proxy", proxyURL)
+	}
+	logger.Logger.Infof("EasyTier 代理出口已就绪: 面板下载流量经 %s 出网（出口节点 %s）", proxyURL, strings.Join(cfg.ExitNodes, ","))
 }
 
 // newDeviceSecret 生成一台设备独有的接入密钥（48 位十六进制，满足密钥字符集校验）
@@ -213,6 +246,7 @@ func (s *Service) applyAfterDeviceChange() service.Result {
 		logger.Logger.Errorf("重启 easytier-core 同步设备名册失败, err: %v", err)
 		return classifyStartErr(err)
 	}
+	s.syncExitProxyEnv(cfg)
 	return service.Success(nil)
 }
 

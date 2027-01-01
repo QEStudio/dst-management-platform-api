@@ -124,7 +124,7 @@ func (s *Service) SubscribeConfig(token, peerHost, format string) (string, int) 
 	prefix := subnet[strings.LastIndex(subnet, "/")+1:]
 	if format == "easytier" {
 		// EasyTier 专用客户端（v2rayE）订阅格式：base64 编码的一行 easytier:// 分享 URI
-		uri := easytier.RenderEasytierShareURI(secret, peerHost, setting.ListenPort, setting.NetworkName, device.VirtualIP+"/"+prefix, device.Name, device.Name)
+		uri := easytier.RenderEasytierShareURIEx(secret, peerHost, setting.ListenPort, setting.NetworkName, device.VirtualIP+"/"+prefix, device.Name, device.Name, easytier.EffectiveGroupOf(easytier.Device{IsAdmin: device.IsAdmin, Group: device.Group}) == easytier.GroupProxy)
 		return base64.StdEncoding.EncodeToString([]byte(uri + "\n")), 200
 	}
 	if format == "v2ray" {
@@ -157,7 +157,7 @@ func (s *Service) SubscribeConfig(token, peerHost, format string) (string, int) 
 		return text, 200
 	}
 	peerURI := fmt.Sprintf("udp://%s:%d", peerHost, setting.ListenPort)
-	return easytier.RenderClientToml(device.Name, device.VirtualIP+"/"+prefix, setting.NetworkName, secret, peerURI), 200
+	return easytier.RenderClientTomlEx(device.Name, device.VirtualIP+"/"+prefix, setting.NetworkName, secret, peerURI, easytier.EffectiveGroupOf(easytier.Device{IsAdmin: device.IsAdmin, Group: device.Group}) == easytier.GroupProxy), 200
 }
 
 // renderWgShareURIForDevice 渲染一台设备的 wireguard:// 分享行（v2rayN 订阅行）。
@@ -308,7 +308,7 @@ func (s *Service) GroupSubscribeConfig(token, peerHost, format string) (string, 
 				logger.Logger.Errorf("组订阅下发读取设备密钥失败, err: %v", serr)
 				return "", 500
 			}
-			uri = easytier.RenderEasytierShareURI(devSecret, peerHost, setting.ListenPort, setting.NetworkName, d.VirtualIP+"/"+prefix, d.Name, remark)
+			uri = easytier.RenderEasytierShareURIEx(devSecret, peerHost, setting.ListenPort, setting.NetworkName, d.VirtualIP+"/"+prefix, d.Name, remark, easytier.EffectiveGroupOf(easytier.Device{IsAdmin: d.IsAdmin, Group: d.Group}) == easytier.GroupProxy)
 			err = nil
 		}
 		if err != nil {

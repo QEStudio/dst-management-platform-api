@@ -7,6 +7,7 @@ import "time"
 const (
 	EasytierGroupDefault = "default"
 	EasytierGroupAdmin   = "admin"
+	EasytierGroupProxy   = "proxy"
 )
 
 // EasytierGroup 是一个网络组：组名 + 本组放行端口（TCP/UDP 各一份，
@@ -24,6 +25,7 @@ type EasytierGroup struct {
 	Builtin   bool   `gorm:"column:builtin;default:false" json:"builtin"` // 内置组：不可删、不可改名
 	Remark    string `gorm:"column:remark;default:" json:"remark"`        // 备注/来源说明（如所属房间名）
 	RoomID    int    `gorm:"column:room_id;default:0" json:"roomID"`      // 房间托管组标记：>0 表示由 DMP 房间自动同步（房间创建/更新时建组开放世界端口，删除时自动移除），面板不可删/改名
+	RoomIDs   string `gorm:"column:room_ids" json:"roomIDs"`              // 逗号分隔的房间 ID（自定义组显式关联的可访问房间，渲染时并入对应房间组端口；空=不关联任何房间）
 	SortOrder int    `gorm:"column:sort_order;default:0" json:"sortOrder"`
 	// SubscribeToken 组订阅令牌：凭此 token 可经 /v3/easytier/subscribe-group/<token>
 	// 拉取本组全部启用设备的 WireGuard 服务器行（v2rayN 订阅格式）；组级凭证，

@@ -49,6 +49,7 @@ func (s *Service) Start(actor service.Actor) service.Result {
 		logger.Logger.Errorf("启动 easytier-core 失败, api: %s, username: %s, err: %v", actor.Path, actor.Username, err)
 		return classifyStartErr(err)
 	}
+	s.syncExitProxyEnv(cfg)
 	return service.Msg("easytier started", s.mgr.Status())
 }
 
@@ -73,6 +74,7 @@ func (s *Service) Restart(actor service.Actor) service.Result {
 		logger.Logger.Errorf("重启 easytier-core 失败, api: %s, err: %v", actor.Path, err)
 		return classifyStartErr(err)
 	}
+	s.syncExitProxyEnv(cfg)
 	return service.Msg("easytier restarted", s.mgr.Status())
 }
 

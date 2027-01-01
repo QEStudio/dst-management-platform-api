@@ -40,13 +40,18 @@ const (
 	DefaultTCPPorts = ""
 	// DefaultUDPPorts 普通（默认）网络组默认 UDP 放行端口：同上，默认空
 	DefaultUDPPorts = ""
-	// DefaultAdminTCPPorts 管理员网络组默认 TCP 放行：涵盖 DMP 面板默认管理口
-	// 8080（四位默认端口）；管理口在渲染时自动雕刻，实际访问靠管理员设备专属规则
-	DefaultAdminTCPPorts = "8080"
-	// DefaultAdminUDPPorts 管理员网络组默认 UDP 放行：DNS
-	DefaultAdminUDPPorts = "53"
+	// DefaultAdminTCPPorts 管理员网络组默认 TCP 放行：全部端口（1-65535），
+	// 渲染时雕刻掉保护端口（管理口/RPC/接入/WG），管理口实际访问仍靠管理员
+	// 设备专属规则，故"全部"不等于把管理面摊给整组
+	DefaultAdminTCPPorts = "1-65535"
+	// DefaultAdminUDPPorts 管理员网络组默认 UDP 放行：全部端口（同上，接入/WG
+	// 端口在渲染时雕刻）
+	DefaultAdminUDPPorts = "1-65535"
 	// DefaultRPCPortal 本地管理口，只允许回环地址
 	DefaultRPCPortal = "127.0.0.1:15888"
+	// ExitSocks5Portal 代理组出口的本地 SOCKS5 门户：Hub 监听回环口，流量经隧道
+	// 从代理组客户端的真实网络出去（加速服务器侧 steamcmd/资源下载）
+	ExitSocks5Portal = "127.0.0.1:11081"
 	// NoTunPseudoIP 无 TUN 用户态代理栈的伪源地址（与 server/start.sh 的渲染适配一致）
 	NoTunPseudoIP = "192.88.99.254"
 
@@ -58,6 +63,9 @@ const (
 	PriorityAdminGroupAllow = 1500
 	// PriorityPing 已启用登记设备 ping 服务器的优先级，低于全部组规则
 	PriorityPing = 900
+	// PriorityExitProxy 代理出口 SOCKS 栈的出/入站放行优先级：高于兜底 DROP(1001)
+	// 与 ping，低于网络组放行基数；目标/源被限定在伪地址栈与服务器自身（见 aclSection）
+	PriorityExitProxy = 1200
 	// PriorityUdpWhitelistBuiltin easytier-core 内置 udp_whitelist 规则的优先级（核心固定 1000）：
 	// 该规则以任意源放行 UDP 端口并集，压在它之下的组隔离都会被它绕过（实测未登记设备可达任意组 UDP 端口），
 	// 因此组放行规则之下的兜底 DROP 必须排在它上面（见 PriorityCatchAllDrop）。
@@ -69,8 +77,9 @@ const (
 
 // 网络组常量（设备归组，决定其可访问的服务器端口集合）
 const (
-	GroupDefault = "default" // 默认网络组
-	GroupAdmin   = "admin"   // 管理员网络组
+	GroupDefault = "default" // 默认（通用）网络组：自动包含全部房间组端口，不含基础服务
+	GroupAdmin   = "admin"   // 管理员网络组：全部非保护端口
+	GroupProxy   = "proxy"   // 代理网络组：成员客户端充当出口节点，为服务器侧下载提供跳板
 )
 
 // NormalizeGroup 把任意输入归一化为合法网络组名：合法组名模式内原样保留
@@ -106,6 +115,8 @@ type Group struct {
 	Name     string
 	TCPPorts []string
 	UDPPorts []string
+	RoomID   int   // >0 为房间托管组（room-<id>），其端口为该房间世界端口
+	RoomIDs  []int // 自定义组显式关联的房间 ID：渲染时并入这些房间组的端口（"可查询/可访问的房间"）
 }
 
 // DefaultListenPortFromEnv 返回接入监听端口的环境默认值：优先取面板启动环境里的
@@ -154,6 +165,11 @@ type Settings struct {
 	WgEnabled    bool
 	WgPort       int
 	WgPrivateKey string
+	// ExitNodes 代理组启用设备的虚拟 IP 列表：Hub 据此把本地 SOCKS5 门户流量
+	// 经隧道送往出口客户端；为空则不渲染 exit_nodes/socks5_proxy
+	ExitNodes []string
+	// ExitSocks5Portal 本地 SOCKS5 门户地址（回环），ExitNodes 非空时渲染（空则回退 ExitSocks5Portal 常量）
+	ExitSocks5Portal string
 }
 
 // Config 是完整渲染输入：设置 + 密钥 + 管理口端口 + 设备列表。
@@ -333,16 +349,23 @@ func ValidateSettings(s Settings, mgmtPort int) error {
 		label string
 		list  []string
 		udp   bool
+		admin bool // 管理员组允许全端口（含保护端口项），渲染时雕刻
 	}{
-		{"默认网络组 TCP", s.TCPPorts, false},
-		{"默认网络组 UDP", s.UDPPorts, true},
-		{"管理员网络组 TCP", s.AdminTCPPorts, false},
-		{"管理员网络组 UDP", s.AdminUDPPorts, true},
+		{"默认网络组 TCP", s.TCPPorts, false, false},
+		{"默认网络组 UDP", s.UDPPorts, true, false},
+		{"管理员网络组 TCP", s.AdminTCPPorts, false, true},
+		{"管理员网络组 UDP", s.AdminUDPPorts, true, true},
 	}
 	for _, g := range portGroups {
 		list := []string{}
 		if len(g.list) > 0 {
 			list = g.list
+		}
+		if g.admin {
+			if err := validatePortListItems(g.label, list); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := validatePortList(g.label, list, rpcPort, s.ListenPort, g.udp); err != nil {
 			return err
@@ -359,6 +382,9 @@ func ValidateSettings(s Settings, mgmtPort int) error {
 			return fmt.Errorf("WireGuard 门户端口 %d 与 EasyTier 接入端口不能相同（UDP 监听不能共用一个号码）", wgPort)
 		}
 		for _, g := range portGroups {
+			if g.admin {
+				continue // 管理员组全端口含 WG 口，渲染时雕刻
+			}
 			if g.udp && PortContains(g.list, wgPort) {
 				return fmt.Errorf("WireGuard 门户端口 %d 不允许出现在%s放行列表里", wgPort, g.label)
 			}
@@ -374,6 +400,19 @@ func ValidateSettings(s Settings, mgmtPort int) error {
 // RPC 管理端口不许出现在任何组列表里、接入监听端口不许作为 UDP 服务端口。
 // label 用于错误信息定位（如“网络组 game 的 TCP”）。
 func ValidateGroupPorts(label string, tcpPorts, udpPorts []string, listenPort, rpcPort, wgPort int) error {
+	return ValidateGroupPortsEx(label, tcpPorts, udpPorts, listenPort, rpcPort, wgPort, false)
+}
+
+// ValidateGroupPortsEx 同 ValidateGroupPorts；allowProtected=true（仅管理员组）时
+// 保护端口（RPC/接入/WG）允许出现在列表里（如全端口 1-65535），渲染时统一雕刻，
+// 保存校验放行但实际路由永不放行。其余组维持硬禁令。
+func ValidateGroupPortsEx(label string, tcpPorts, udpPorts []string, listenPort, rpcPort, wgPort int, allowProtected bool) error {
+	if allowProtected {
+		if err := validatePortListItems(label+" TCP", tcpPorts); err != nil {
+			return err
+		}
+		return validatePortListItems(label+" UDP", udpPorts)
+	}
 	if err := validatePortList(label+" TCP", tcpPorts, rpcPort, listenPort, false); err != nil {
 		return err
 	}
@@ -381,6 +420,15 @@ func ValidateGroupPorts(label string, tcpPorts, udpPorts []string, listenPort, r
 		return fmt.Errorf("WireGuard 门户端口 %d 不允许出现在%s UDP 放行列表里", wgPort, label)
 	}
 	return validatePortList(label+" UDP", udpPorts, rpcPort, listenPort, true)
+}
+
+func validatePortListItems(label string, list []string) error {
+	for _, p := range list {
+		if err := validatePortItem(p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validatePortList(label string, list []string, rpcPort, listenPort int, udp bool) error {
@@ -459,14 +507,97 @@ func (c Config) OrderedGroups() []Group {
 	return append(ordered, rest...)
 }
 
-// EffectiveGroupPorts 返回指定网络组雕刻管理口之后的放行端口；组不存在时返回空列表。
-func (c Config) EffectiveGroupPorts(name string) (tcpPorts, udpPorts []string) {
-	for _, g := range c.OrderedGroups() {
-		if g.Name == name {
-			return c.carveMgmt(g.TCPPorts), c.carveMgmt(g.UDPPorts)
+// carveProtected 雕刻保护端口：RPC 管理口（回环绑定，隧道内永不放行）、
+// EasyTier 接入监听端口（UDP 面，隧道入口不是服务）、WireGuard 门户端口（UDP）。
+// 管理员组的"全部端口"与各组渲染共用这一道雕刻，校验放行也不漏。
+func (c Config) carveProtected(tcpPorts, udpPorts []string) ([]string, []string) {
+	if rpc := RPCPort(c.RpcPortal); rpc >= 1 && rpc <= 65535 {
+		tcpPorts = RemovePort(tcpPorts, rpc)
+		udpPorts = RemovePort(udpPorts, rpc)
+	}
+	if c.ListenPort >= 1 && c.ListenPort <= 65535 {
+		udpPorts = RemovePort(udpPorts, c.ListenPort)
+	}
+	if c.WgEnabled {
+		if wg := c.EffectiveWgPort(); wg >= 1 && wg <= 65535 {
+			udpPorts = RemovePort(udpPorts, wg)
 		}
 	}
-	return []string{}, []string{}
+	return tcpPorts, udpPorts
+}
+
+// EffectiveGroupPorts 返回指定网络组雕刻之后的实际放行端口；组不存在时返回空列表。
+// 动态并入规则（渲染时求值，房间增删/改端口即时跟随）：
+//   - 通用组（default）：自身端口 ∪ 全部房间托管组端口 —— 可访问所有房间，
+//     但管理口仍被雕刻、RPC/接入等保护端口永不放行（不可访问基础服务）；
+//   - 自定义组：自身端口 ∪ 其 RoomIDs 关联房间的端口；
+//   - 管理员组：自身端口（默认全端口）∪ 全部房间端口（全端口时并集无变化）。
+func (c Config) EffectiveGroupPorts(name string) (tcpPorts, udpPorts []string) {
+	groups := c.OrderedGroups()
+	var target *Group
+	for i := range groups {
+		if groups[i].Name == name {
+			target = &groups[i]
+			break
+		}
+	}
+	if target == nil {
+		return []string{}, []string{}
+	}
+	tcpPorts = append([]string{}, target.TCPPorts...)
+	udpPorts = append([]string{}, target.UDPPorts...)
+	mergeRoom := func(room Group) {
+		for _, p := range room.TCPPorts {
+			if !PortContains(tcpPorts, portItemFirst(p)) && !containsPortItem(tcpPorts, p) {
+				tcpPorts = append(tcpPorts, p)
+			}
+		}
+		for _, p := range room.UDPPorts {
+			if !containsPortItem(udpPorts, p) {
+				udpPorts = append(udpPorts, p)
+			}
+		}
+	}
+	for _, g := range groups {
+		if g.RoomID <= 0 || g.Name == target.Name {
+			continue
+		}
+		switch {
+		case name == GroupDefault || name == GroupAdmin:
+			mergeRoom(g)
+		case containsInt(target.RoomIDs, g.RoomID):
+			mergeRoom(g)
+		}
+	}
+	tcpPorts, udpPorts = c.carveMgmt(tcpPorts), c.carveMgmt(udpPorts)
+	return c.carveProtected(tcpPorts, udpPorts)
+}
+
+func containsPortItem(list []string, item string) bool {
+	for _, p := range list {
+		if p == item {
+			return true
+		}
+	}
+	return false
+}
+
+func containsInt(list []int, v int) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// portItemFirst 返回端口项的下界（单端口即自身，范围取下界），仅用于并集去重近似。
+func portItemFirst(item string) int {
+	if lo, _, ok := splitPortRange(item); ok {
+		return lo
+	}
+	n, _ := strconv.Atoi(item)
+	return n
 }
 
 // EffectivePorts 返回雕刻后的默认网络组放行端口（旧称通用放行，保留供现有调用方）。
@@ -572,6 +703,9 @@ func RenderConfig(c Config) (string, error) {
 		}
 		wgPort := c.EffectiveWgPort()
 		for _, g := range c.OrderedGroups() {
+			if g.Name == GroupAdmin {
+				continue // 管理员组全端口含 WG 口，渲染时由 carveProtected 雕刻
+			}
 			if PortContains(g.UDPPorts, wgPort) {
 				return "", fmt.Errorf("WireGuard 门户端口 %d 不允许出现在网络组 %s 的 UDP 放行列表里", wgPort, g.Name)
 			}
@@ -591,6 +725,20 @@ func RenderConfig(c Config) (string, error) {
 	fmt.Fprintf(&b, "ipv4 = %s\n", strconv.Quote(c.VirtualIP))
 	fmt.Fprintf(&b, "listeners = [\"udp://0.0.0.0:%d\"]\n", c.ListenPort)
 	fmt.Fprintf(&b, "udp_whitelist = [%s]\n", tomlPorts(c.EffectiveUDPPorts()))
+	// 代理组出口：Hub 把回环 SOCKS5 门户流量送往代理组客户端的虚拟 IP（出口节点）。
+	// 仅当存在启用中的代理设备时渲染；门户本身零额外暴露（回环绑定，面板下载经它出网）。
+	if len(c.ExitNodes) > 0 {
+		quoted := make([]string, 0, len(c.ExitNodes))
+		for _, ip := range c.ExitNodes {
+			quoted = append(quoted, strconv.Quote(ip))
+		}
+		fmt.Fprintf(&b, "exit_nodes = [%s]\n", strings.Join(quoted, ", "))
+		portal := c.ExitSocks5Portal
+		if portal == "" {
+			portal = ExitSocks5Portal
+		}
+		fmt.Fprintf(&b, "socks5_proxy = %s\n", strconv.Quote("socks5://"+portal))
+	}
 	b.WriteString("\n[network_identity]\n")
 	fmt.Fprintf(&b, "network_name = %s\n", strconv.Quote(c.NetworkName))
 	fmt.Fprintf(&b, "network_secret = %s\n", strconv.Quote(c.NetworkSecret))
@@ -641,6 +789,12 @@ func RenderConfig(c Config) (string, error) {
 // 玩家保存为 client.toml 后以管理员权限运行 easytier-core -c client.toml 即可入网。
 // bind_device=false 必备：客户端 TUN 起来后按 TUN 网卡绑定拨号会够不着 Hub（实测）。
 func RenderClientToml(hostname, ipv4WithPrefix, networkName, networkSecret, peerURI string) string {
+	return RenderClientTomlEx(hostname, ipv4WithPrefix, networkName, networkSecret, peerURI, false)
+}
+
+// RenderClientTomlEx 同 RenderClientToml；exitNode=true（代理组设备）时在本机
+// 客户端开启出口节点能力：服务器侧经 Hub SOCKS5 门户发往互联网的流量从本机出网。
+func RenderClientTomlEx(hostname, ipv4WithPrefix, networkName, networkSecret, peerURI string, exitNode bool) string {
 	var b strings.Builder
 	b.WriteString("# DMP 面板生成：easytier-core -c client.toml 即可入网（需管理员权限开启 TUN）\n")
 	fmt.Fprintf(&b, "hostname = %s\n", strconv.Quote(hostname))
@@ -651,6 +805,10 @@ func RenderClientToml(hostname, ipv4WithPrefix, networkName, networkSecret, peer
 	b.WriteString("\n[[peer]]\n")
 	fmt.Fprintf(&b, "uri = %s\n", strconv.Quote(peerURI))
 	b.WriteString("\n[flags]\nbind_device = false\n")
+	if exitNode {
+		b.WriteString("# 代理组：充当出口节点，服务器侧下载流量经本机出网（需本机可直连互联网）\n")
+		b.WriteString("enable_exit_node = true\n")
+	}
 	// 设备模式必须走 Noise 安全握手（secure_mode），且密钥为本机独有设备密钥
 	b.WriteString("\n[secure_mode]\nenabled = true\n")
 	return b.String()
@@ -943,6 +1101,22 @@ action = 2
 `, PriorityCatchAllDrop, tomlPorts(tcpUnion))
 	}
 
+	// 代理出口回程：出口节点送回的互联网应答（源为互联网 IP、目的为无 TUN 伪地址栈）
+	// 不匹配任何组规则且会被兜底 DROP 误杀；仅放行目的为伪地址栈的包——该地址在
+	// 操作系统上没有监听服务，只被 Hub 进程内的 SOCKS 代理栈消费，不构成新的暴露面。
+	if len(c.ExitNodes) > 0 {
+		fmt.Fprintf(&b, `
+[[acl.acl_v1.chains.rules]]
+name = "allow-exit-reply-to-proxy-stack"
+priority = %d
+enabled = true
+protocol = 5
+destination_ips = [%s]
+action = 1
+stateful = true
+`, PriorityExitProxy, strconv.Quote(NoTunPseudoIP+"/32"))
+	}
+
 	// ping 服务器：仅已启用登记设备（全组共用）
 	if len(allEnabled) > 0 {
 		fmt.Fprintf(&b, `
@@ -1038,6 +1212,21 @@ source_ips = [%s]
 destination_ips = [%s]
 action = 1
 `, PriorityPing+1, replySrc, allIPs)
+	}
+	// 代理出口去程：本机 SOCKS 栈（伪地址/服务器虚拟 IP 为源）发往互联网的包经隧道
+	// 送往出口节点，目的地址是互联网 IP、不匹配任何以成员 /32 为目的的回复规则。
+	// 仅本机进程经回环 SOCKS 门户能产生此类包，故放行到任何目的地址。
+	if len(c.ExitNodes) > 0 {
+		fmt.Fprintf(&b, `
+[[acl.acl_v1.chains.rules]]
+name = "allow-proxy-stack-to-exit"
+priority = %d
+enabled = true
+protocol = 5
+source_ips = [%s]
+action = 1
+stateful = true
+`, PriorityExitProxy, replySrc)
 	}
 
 	// ---- Forward：永远默认 DROP 且无任何规则 ----

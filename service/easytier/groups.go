@@ -27,7 +27,8 @@ type GroupView struct {
 	ID                int      `json:"id"`
 	Name              string   `json:"name"`
 	Remark            string   `json:"remark"`
-	RoomID            int      `json:"roomID"` // >0 为房间托管组（随房间自动同步）
+	RoomID            int      `json:"roomID"`  // >0 为房间托管组（随房间自动同步）
+	RoomIDs           []int    `json:"roomIDs"` // 自定义组关联的房间（渲染时并入这些房间的端口）
 	TCPPorts          string   `json:"tcpPorts"`
 	UDPPorts          string   `json:"udpPorts"`
 	EffectiveTCPPorts string   `json:"effectiveTcpPorts"` // 管理口已雕刻
@@ -42,6 +43,7 @@ type GroupCreateRequest struct {
 	Name     string `json:"name"`
 	TCPPorts string `json:"tcpPorts"`
 	UDPPorts string `json:"udpPorts"`
+	RoomIDs  []int  `json:"roomIDs"` // 关联房间：成员同时获得这些房间的世界端口
 }
 
 // GroupUpdateRequest 编辑网络组入参：Name 为目标组名（不可空），
@@ -52,6 +54,7 @@ type GroupUpdateRequest struct {
 	NewName  string  `json:"newName"`
 	TCPPorts *string `json:"tcpPorts"`
 	UDPPorts *string `json:"udpPorts"`
+	RoomIDs  *[]int  `json:"roomIDs"` // nil=不改；非 nil=替换关联房间（空数组=清空）
 }
 
 // GroupByNameRequest 按组名删除入参
@@ -59,34 +62,109 @@ type GroupByNameRequest struct {
 	Name string `json:"name"`
 }
 
-// ensureGroups 组表为空时按设置历史列种子化内置组（老库首启、无迁移脚本）。
-// 幂等：已有任意行就不动。
+// ensureGroups 组表为空时按设置历史列种子化内置组（老库首启、无迁移脚本）；
+// 存量库则补齐新内置组（proxy）并把管理员组仍等于旧默认（8080/53）的端口
+// 升级为全端口（1-65535，保护端口渲染时雕刻）。幂等：每次调用都安全。
 func (s *Service) ensureGroups(setting *models.EasytierSetting) error {
 	count, err := s.groupDao.Count(nil)
 	if err != nil {
 		return err
 	}
-	if count > 0 {
+	if count == 0 {
+		adminTCP := firstNonEmpty(setting.AdminTCPPorts, setting.TCPPorts)
+		adminUDP := firstNonEmpty(setting.AdminUDPPorts, setting.UDPPorts)
+		seed := []models.EasytierGroup{
+			{Name: easytier.GroupDefault, TCPPorts: setting.TCPPorts, UDPPorts: setting.UDPPorts, Builtin: true, SortOrder: 1},
+			{Name: easytier.GroupAdmin, TCPPorts: adminTCP, UDPPorts: adminUDP, Builtin: true, SortOrder: 2},
+			{Name: easytier.GroupProxy, TCPPorts: "", UDPPorts: "", Builtin: true, SortOrder: 3},
+		}
+		for i := range seed {
+			// 内置组同样先生成实令牌：内置组空串令牌会撞唯一约束，整表种子化失败
+			token, err := s.newGroupSubscribeToken()
+			if err != nil {
+				return err
+			}
+			seed[i].SubscribeToken = token
+			if err := s.groupDao.Create(&seed[i]); err != nil {
+				return err
+			}
+		}
+		logger.Logger.Infof("EasyTier 内置网络组已按历史设置种子化生成")
 		return nil
 	}
-	adminTCP := firstNonEmpty(setting.AdminTCPPorts, setting.TCPPorts)
-	adminUDP := firstNonEmpty(setting.AdminUDPPorts, setting.UDPPorts)
-	seed := []models.EasytierGroup{
-		{Name: easytier.GroupDefault, TCPPorts: setting.TCPPorts, UDPPorts: setting.UDPPorts, Builtin: true, SortOrder: 1},
-		{Name: easytier.GroupAdmin, TCPPorts: adminTCP, UDPPorts: adminUDP, Builtin: true, SortOrder: 2},
-	}
-	for i := range seed {
-		// 内置组同样先生成实令牌：两个内置组空串令牌会撞唯一约束，整表种子化失败
-		token, err := s.newGroupSubscribeToken()
-		if err != nil {
+	// 存量库：代理组补齐
+	if _, err := s.groupDao.GetByName(easytier.GroupProxy); errors.Is(err, gorm.ErrRecordNotFound) {
+		token, terr := s.newGroupSubscribeToken()
+		if terr != nil {
+			return terr
+		}
+		proxy := models.EasytierGroup{Name: easytier.GroupProxy, Builtin: true, SortOrder: 3, SubscribeToken: token}
+		if err := s.groupDao.Create(&proxy); err != nil {
 			return err
 		}
-		seed[i].SubscribeToken = token
-		if err := s.groupDao.Create(&seed[i]); err != nil {
-			return err
+		logger.Logger.Infof("EasyTier 代理网络组已补齐生成")
+	} else if err != nil {
+		return err
+	}
+	// 存量库：管理员组端口仍是旧默认 8080/53 时升级为全端口（管理员手动改过的端口不覆盖）
+	if row, err := s.groupDao.GetByName(easytier.GroupAdmin); err == nil {
+		if row.TCPPorts == "8080" && row.UDPPorts == "53" {
+			row.TCPPorts, row.UDPPorts = easytier.DefaultAdminTCPPorts, easytier.DefaultAdminUDPPorts
+			if err := s.groupDao.Update(row); err != nil {
+				return err
+			}
+			if setting.AdminTCPPorts == "8080" && setting.AdminUDPPorts == "53" {
+				setting.AdminTCPPorts, setting.AdminUDPPorts = row.TCPPorts, row.UDPPorts
+				_ = s.settingDao.Save(setting)
+			}
+			logger.Logger.Infof("EasyTier 管理员网络组端口已升级为全部非保护端口")
+		}
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	return nil
+}
+
+// roomIDsToString 房间 ID 列表去重排序后逗号拼接入库。
+func roomIDsToString(ids []int) string {
+	seen := map[int]bool{}
+	out := []string{}
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, strconv.Itoa(id))
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+// stringToRoomIDs 解析入库的房间 ID 逗号串。
+func stringToRoomIDs(s string) []int {
+	out := []int{}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(part); err == nil && n > 0 {
+			out = append(out, n)
 		}
 	}
-	logger.Logger.Infof("EasyTier 内置网络组已按历史设置种子化生成")
+	return out
+}
+
+// validateRoomIDs 校验关联房间都已有房间托管组（组存在才说明房间存在且同步过）。
+func (s *Service) validateRoomIDs(ids []int) error {
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, err := s.groupDao.GetByRoomID(id); err != nil {
+			return fmt.Errorf("关联的房间 %d 不存在或尚未同步网络组", id)
+		}
+	}
 	return nil
 }
 
@@ -109,7 +187,7 @@ func (s *Service) loadGroups(setting *models.EasytierSetting) ([]easytier.Group,
 		if err != nil {
 			return nil, err
 		}
-		groups = append(groups, easytier.Group{Name: row.Name, TCPPorts: tcpPorts, UDPPorts: udpPorts})
+		groups = append(groups, easytier.Group{Name: row.Name, TCPPorts: tcpPorts, UDPPorts: udpPorts, RoomID: row.RoomID, RoomIDs: stringToRoomIDs(row.RoomIDs)})
 	}
 	return groups, nil
 }
@@ -156,12 +234,16 @@ func (s *Service) syncSettingMirror(setting *models.EasytierSetting, group *mode
 	return s.settingDao.Save(setting)
 }
 
-func (s *Service) toGroupView(row *models.EasytierGroup) GroupView {
-	tcpPorts, _ := easytier.ParsePorts(row.TCPPorts)
-	udpPorts, _ := easytier.ParsePorts(row.UDPPorts)
+func (s *Service) toGroupView(setting *models.EasytierSetting, row *models.EasytierGroup) GroupView {
+	// 生效端口须用全组列表求值：通用组并入全部房间、自定义组并入关联房间都在渲染层发生
+	allGroups, _ := s.loadGroups(setting)
 	cfg := easytier.Config{
+		Settings: easytier.Settings{
+			ListenPort: setting.ListenPort, RpcPortal: setting.RpcPortal,
+			WgEnabled: setting.WgEnabled, WgPort: setting.WgPort,
+		},
 		MgmtPort: s.mgmtPort,
-		Groups:   []easytier.Group{{Name: row.Name, TCPPorts: tcpPorts, UDPPorts: udpPorts}},
+		Groups:   allGroups,
 	}
 	effTCP, effUDP := cfg.EffectiveGroupPorts(row.Name)
 	count, _ := s.groupDao.CountMembers(row.Name)
@@ -170,7 +252,7 @@ func (s *Service) toGroupView(row *models.EasytierGroup) GroupView {
 		members = []string{}
 	}
 	return GroupView{
-		ID: row.ID, Name: row.Name, Remark: row.Remark, RoomID: row.RoomID,
+		ID: row.ID, Name: row.Name, Remark: row.Remark, RoomID: row.RoomID, RoomIDs: stringToRoomIDs(row.RoomIDs),
 		TCPPorts: row.TCPPorts, UDPPorts: row.UDPPorts,
 		EffectiveTCPPorts: easytier.PortsString(effTCP),
 		EffectiveUDPPorts: easytier.PortsString(effUDP),
@@ -197,7 +279,7 @@ func (s *Service) GroupsList() service.Result {
 	}
 	views := make([]GroupView, 0, len(rows))
 	for i := range rows {
-		views = append(views, s.toGroupView(&rows[i]))
+		views = append(views, s.toGroupView(setting, &rows[i]))
 	}
 	return service.Success(views)
 }
@@ -212,7 +294,7 @@ func (s *Service) parseGroupPorts(setting *models.EasytierSetting, name, tcpStr,
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := easytier.ValidateGroupPorts("网络组 "+name, tcpPorts, udpPorts, setting.ListenPort, easytier.RPCPort(setting.RpcPortal), wgPortOf(setting)); err != nil {
+	if err := easytier.ValidateGroupPortsEx("网络组 "+name, tcpPorts, udpPorts, setting.ListenPort, easytier.RPCPort(setting.RpcPortal), wgPortOf(setting), name == easytier.GroupAdmin); err != nil {
 		return nil, nil, err
 	}
 	return tcpPorts, udpPorts, nil
@@ -232,7 +314,7 @@ func (s *Service) GroupCreate(actor service.Actor, req GroupCreateRequest) servi
 	if err := easytier.ValidateGroupName(name); err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
-	if name == easytier.GroupDefault || name == easytier.GroupAdmin {
+	if name == easytier.GroupDefault || name == easytier.GroupAdmin || name == easytier.GroupProxy {
 		return service.Fail(constant.CodeEasytierGroupExists)
 	}
 	if s.groupExists(name) {
@@ -242,6 +324,9 @@ func (s *Service) GroupCreate(actor service.Actor, req GroupCreateRequest) servi
 	if err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
+	if err := s.validateRoomIDs(req.RoomIDs); err != nil {
+		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+	}
 	// 同设备：组订阅令牌唯一列，建组时就生成实令牌，避免空串撞唯一约束
 	groupToken, err := s.newGroupSubscribeToken()
 	if err != nil {
@@ -249,7 +334,7 @@ func (s *Service) GroupCreate(actor service.Actor, req GroupCreateRequest) servi
 		return service.Fail(constant.CodeEasytierDBError)
 	}
 	group := models.EasytierGroup{
-		Name: name, TCPPorts: easytier.PortsString(tcpPorts), UDPPorts: easytier.PortsString(udpPorts),
+		Name: name, TCPPorts: easytier.PortsString(tcpPorts), UDPPorts: easytier.PortsString(udpPorts), RoomIDs: roomIDsToString(req.RoomIDs),
 		SortOrder: 100, SubscribeToken: groupToken,
 	}
 	if err := s.groupDao.Create(&group); err != nil {
@@ -260,7 +345,7 @@ func (s *Service) GroupCreate(actor service.Actor, req GroupCreateRequest) servi
 	if res := s.applyACLIfRunning(); res.Code != 200 {
 		return res
 	}
-	return service.Msg("easytier group created", s.toGroupView(&group))
+	return service.Msg("easytier group created", s.toGroupView(setting, &group))
 }
 
 // GroupUpdate 编辑网络组端口（空字符串=不改）；自定义组可改名（成员设备同步迁移），
@@ -295,7 +380,7 @@ func (s *Service) GroupUpdate(actor service.Actor, req GroupUpdateRequest) servi
 		if err := easytier.ValidateGroupName(newName); err != nil {
 			return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 		}
-		if newName == easytier.GroupDefault || newName == easytier.GroupAdmin || s.groupExists(newName) {
+		if newName == easytier.GroupDefault || newName == easytier.GroupAdmin || newName == easytier.GroupProxy || s.groupExists(newName) {
 			return service.Fail(constant.CodeEasytierGroupExists)
 		}
 	}
@@ -312,6 +397,13 @@ func (s *Service) GroupUpdate(actor service.Actor, req GroupUpdateRequest) servi
 	}
 	group.TCPPorts = easytier.PortsString(tcpPorts)
 	group.UDPPorts = easytier.PortsString(udpPorts)
+	// 自定义组可关联房间（成员并入房间端口）；内置/房间托管组不适用，忽略该字段
+	if !group.Builtin && group.RoomID == 0 && req.RoomIDs != nil {
+		if err := s.validateRoomIDs(*req.RoomIDs); err != nil {
+			return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+		}
+		group.RoomIDs = roomIDsToString(*req.RoomIDs)
+	}
 	if renaming {
 		if err := s.groupDao.RenameMembers(name, newName); err != nil {
 			logger.Logger.Errorf("迁移网络组成员失败, err: %v", err)
@@ -334,7 +426,7 @@ func (s *Service) GroupUpdate(actor service.Actor, req GroupUpdateRequest) servi
 	if res := s.applyACLIfRunning(); res.Code != 200 {
 		return res
 	}
-	return service.Msg("easytier group updated", s.toGroupView(group))
+	return service.Msg("easytier group updated", s.toGroupView(setting, group))
 }
 
 // GroupDelete 删除自定义网络组：内置组受保护、组内有设备时拒绝（先把设备挪走）。
