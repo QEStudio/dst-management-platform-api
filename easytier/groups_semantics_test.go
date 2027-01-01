@@ -123,7 +123,7 @@ func TestRenderProxyExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`exit_nodes = ["10.144.144.9"]`, `socks5_proxy = "socks5://127.0.0.1:11081"`, "allow-proxy-stack-to-exit", "allow-exit-reply-to-proxy-stack"} {
+	for _, want := range []string{`exit_nodes = ["10.144.144.9"]`, `socks5_proxy = "socks5://127.0.0.1:1080"`, "allow-proxy-stack-to-exit", "allow-exit-reply-to-proxy-stack"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("rendered config missing %q", want)
 		}

@@ -49,9 +49,9 @@ const (
 	DefaultAdminUDPPorts = "1-65535"
 	// DefaultRPCPortal 本地管理口，只允许回环地址
 	DefaultRPCPortal = "127.0.0.1:15888"
-	// ExitSocks5Portal 代理组出口的本地 SOCKS5 门户：Hub 监听回环口，流量经隧道
-	// 从代理组客户端的真实网络出去（加速服务器侧 steamcmd/资源下载）
-	ExitSocks5Portal = "127.0.0.1:11081"
+	// ExitSocks5Portal 代理组出口的本地 SOCKS5 门户（四位数惯用端口 1080）：Hub 监听回环口，
+	// 流量经隧道从代理组客户端的真实网络出去（加速服务器侧 steamcmd/资源下载）
+	ExitSocks5Portal = "127.0.0.1:1080"
 	// NoTunPseudoIP 无 TUN 用户态代理栈的伪源地址（与 server/start.sh 的渲染适配一致）
 	NoTunPseudoIP = "192.88.99.254"
 

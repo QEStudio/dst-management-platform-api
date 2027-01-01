@@ -45,6 +45,12 @@ func (h *Handler) deviceCreatePost(c *gin.Context) {
 	message.Respond(c, h.svc.DeviceCreate(middleware.Actor(c), req))
 }
 
+func (h *Handler) deviceBatchCreatePost(c *gin.Context) {
+	var req easytiersvc.DeviceBatchCreateRequest
+	_ = c.ShouldBindJSON(&req)
+	message.Respond(c, h.svc.DeviceBatchCreate(middleware.Actor(c), req))
+}
+
 func (h *Handler) deviceUpdatePost(c *gin.Context) {
 	var req easytiersvc.DeviceUpdateRequest
 	_ = c.ShouldBindJSON(&req)

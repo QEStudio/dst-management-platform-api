@@ -144,6 +144,12 @@ func (s *Service) DevicesList() service.Result {
 
 // DeviceCreate 登记一台接入设备并自动分配虚拟 IP；登记表里第一个设备即管理员设备。
 func (s *Service) DeviceCreate(actor service.Actor, req DeviceCreateRequest) service.Result {
+	return s.createDeviceInternal(actor, req, true)
+}
+
+// createDeviceInternal 登记单台设备；apply=true 时登记后立即重启核心同步名册（单发路径），
+// 批量创建传 false 由调用方统一 apply 一次，避免逐台重启（几百台规模的操作问题）。
+func (s *Service) createDeviceInternal(actor service.Actor, req DeviceCreateRequest, apply bool) service.Result {
 	if err := validDeviceName(req.Name); err != nil {
 		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
 	}
@@ -240,11 +246,79 @@ func (s *Service) DeviceCreate(actor service.Actor, req DeviceCreateRequest) ser
 		logger.Logger.Errorf("登记接入设备失败, err: %v", err)
 		return service.Fail(constant.CodeEasytierDBError)
 	}
-	if res := s.applyAfterDeviceChange(); res.Code != 200 {
-		logger.Logger.Errorf("登记设备后同步设备名册失败（设备已落库，下次启动生效）, api: %s", actor.Path)
-		return res
+	if apply {
+		if res := s.applyAfterDeviceChange(); res.Code != 200 {
+			logger.Logger.Errorf("登记设备后同步设备名册失败（设备已落库，下次启动生效）, api: %s", actor.Path)
+			return res
+		}
 	}
 	return service.Msg("easytier device created", DeviceView{EasytierDevice: device})
+}
+
+// DeviceBatchCreateRequest 批量创建设备入参：按前缀自动编号命名（prefix-001…）
+type DeviceBatchCreateRequest struct {
+	NamePrefix string `json:"namePrefix"`
+	Count      int    `json:"count"`
+	Group      string `json:"group"`
+	Remark     string `json:"remark"`
+}
+
+// DeviceBatchCreateData 批量创建结果
+type DeviceBatchCreateData struct {
+	Created int          `json:"created"`
+	Devices []DeviceView `json:"devices"`
+}
+
+// DeviceBatchCreate 一次创建多台设备（各自独立密钥/IP），名册只同步一次重启。
+// 虚拟网段为 /24，上限受可用地址约束（约 253 台），地址耗尽时在已创建数处停止并报错。
+func (s *Service) DeviceBatchCreate(actor service.Actor, req DeviceBatchCreateRequest) service.Result {
+	if req.Count < 1 || req.Count > 500 {
+		return service.FailF(constant.CodeEasytierBadRequest, "批量创建数量须在 1-500 之间")
+	}
+	prefix := strings.TrimSpace(req.NamePrefix)
+	if prefix == "" {
+		prefix = "device"
+	}
+	if err := validDeviceName(prefix + "-001"); err != nil {
+		return service.FailF(constant.CodeEasytierBadRequest, err.Error())
+	}
+	existing, err := s.deviceDao.List()
+	if err != nil {
+		logger.Logger.Errorf("批量创建读取已有设备失败, err: %v", err)
+		return service.Fail(constant.CodeEasytierDBError)
+	}
+	usedNames := map[string]bool{}
+	seq := 1
+	for _, d := range existing {
+		usedNames[d.Name] = true
+		if strings.HasPrefix(d.Name, prefix+"-") {
+			seq++
+		}
+	}
+	created := make([]DeviceView, 0, req.Count)
+	for len(created) < req.Count {
+		name := fmt.Sprintf("%s-%03d", prefix, seq)
+		seq++
+		if usedNames[name] {
+			continue
+		}
+		res := s.createDeviceInternal(actor, DeviceCreateRequest{Name: name, Group: req.Group, Remark: req.Remark}, false)
+		if res.Code != 200 {
+			if len(created) > 0 {
+				_ = s.applyAfterDeviceChange()
+				return service.FailF(constant.CodeEasytierBadRequest, fmt.Sprintf("已创建 %d 台后停止：%v", len(created), res.MsgArgs))
+			}
+			return res
+		}
+		created = append(created, res.Data.(DeviceView))
+		usedNames[name] = true
+	}
+	if res := s.applyAfterDeviceChange(); res.Code != 200 {
+		logger.Logger.Errorf("批量登记设备后同步设备名册失败（已落库 %d 台，下次启动生效）, api: %s", len(created), actor.Path)
+		return res
+	}
+	logger.Logger.Infof("EasyTier 批量创建设备完成, api: %s, username: %s, count: %d, prefix: %s", actor.Path, actor.Username, len(created), prefix)
+	return service.Msg("easytier devices batch created", DeviceBatchCreateData{Created: len(created), Devices: created})
 }
 
 // DeviceUpdate 改名 / 备注 / 启停。管理员设备不能禁用：先转移管理员再禁用。

@@ -22,6 +22,7 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 			et.POST("/restart", middleware.AdminOnly(), h.restartPost)
 			et.GET("/devices", middleware.AdminOnly(), h.devicesGet)
 			et.POST("/devices", middleware.AdminOnly(), h.deviceCreatePost)
+			et.POST("/devices/batch", middleware.AdminOnly(), h.deviceBatchCreatePost)
 			et.POST("/devices/update", middleware.AdminOnly(), h.deviceUpdatePost)
 			et.POST("/devices/delete", middleware.AdminOnly(), h.deviceDeletePost)
 			et.POST("/devices/admin", middleware.AdminOnly(), h.deviceAdminPost)
