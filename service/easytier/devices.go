@@ -1,6 +1,7 @@
 package easytier
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -323,6 +324,9 @@ type DeviceBatchCreateRequest struct {
 	Count      int    `json:"count"`
 	Group      string `json:"group"`
 	Remark     string `json:"remark"`
+	// StartIP 可选：强制指定首台虚拟 IP，其后依次递增（每台仍逐个校验网段/占用/墓碑）；
+	// 留空则按网段空闲地址自动分配。单台登记的 DeviceCreateRequest.VirtualIP 同样是强制指定。
+	StartIP string `json:"startIP"`
 }
 
 // DeviceBatchCreateData 批量创建结果
@@ -357,6 +361,16 @@ func (s *Service) DeviceBatchCreate(actor service.Actor, req DeviceBatchCreateRe
 			seq++
 		}
 	}
+	// 强制起始 IP：解析一次，后续每台在上次地址上递增并逐个走单台登记的完整校验
+	var cursor uint32
+	forcedIP := strings.TrimSpace(req.StartIP) != ""
+	if forcedIP {
+		ip := net.ParseIP(strings.TrimSpace(req.StartIP))
+		if ip == nil || ip.To4() == nil {
+			return service.FailF(constant.CodeEasytierBadRequest, "指定的起始虚拟 IP 不合法")
+		}
+		cursor = binary.BigEndian.Uint32([]byte(ip.To4()))
+	}
 	created := make([]DeviceView, 0, req.Count)
 	for len(created) < req.Count {
 		name := fmt.Sprintf("%s-%03d", prefix, seq)
@@ -364,7 +378,11 @@ func (s *Service) DeviceBatchCreate(actor service.Actor, req DeviceBatchCreateRe
 		if usedNames[name] {
 			continue
 		}
-		res := s.createDeviceInternal(actor, DeviceCreateRequest{Name: name, Group: req.Group, Remark: req.Remark}, false)
+		devReq := DeviceCreateRequest{Name: name, Group: req.Group, Remark: req.Remark}
+		if forcedIP {
+			devReq.VirtualIP = net.IP([]byte{byte(cursor >> 24), byte(cursor >> 16), byte(cursor >> 8), byte(cursor)}).String()
+		}
+		res := s.createDeviceInternal(actor, devReq, false)
 		if res.Code != 200 {
 			if len(created) > 0 {
 				_ = s.applyAfterDeviceChange()
@@ -374,6 +392,9 @@ func (s *Service) DeviceBatchCreate(actor service.Actor, req DeviceBatchCreateRe
 		}
 		created = append(created, res.Data.(DeviceView))
 		usedNames[name] = true
+		if forcedIP {
+			cursor++
+		}
 	}
 	if res := s.applyAfterDeviceChange(); res.Code != 200 {
 		logger.Logger.Errorf("批量登记设备后同步设备名册失败（已落库 %d 台，下次启动生效）, api: %s", len(created), actor.Path)

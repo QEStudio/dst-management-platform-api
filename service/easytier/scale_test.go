@@ -246,7 +246,23 @@ func TestBatchCreateDevices(t *testing.T) {
 		}
 		secrets[d.DeviceSecret] = true
 	}
-	// 第一台为管理员，其余默认组；再批量 5 台命名续号不重名
+	// 强制起始 IP：地址从指定值起依次递增，逐台强制生效
+	resF := svc.DeviceBatchCreate(actor, DeviceBatchCreateRequest{NamePrefix: "fixed", Count: 3, StartIP: "10.144.144.100"})
+	if resF.Code != 200 {
+		t.Fatalf("forced-ip batch failed: %d %v", resF.Code, resF.MsgArgs)
+	}
+	for i, d := range resF.Data.(DeviceBatchCreateData).Devices {
+		want := fmt.Sprintf("10.144.144.%d", 100+i)
+		if d.VirtualIP != want {
+			t.Fatalf("forced device #%d ip = %s want %s", i, d.VirtualIP, want)
+		}
+	}
+	// 起始 IP 冲突（已被占用）时整批拒绝
+	resC := svc.DeviceBatchCreate(actor, DeviceBatchCreateRequest{NamePrefix: "conflict", Count: 2, StartIP: "10.144.144.100"})
+	if resC.Code == 200 {
+		t.Fatal("occupied start IP should be rejected")
+	}
+	// 再批量 5 台命名续号不重名
 	res2 := svc.DeviceBatchCreate(actor, DeviceBatchCreateRequest{NamePrefix: "playerx", Count: 5})
 	if res2.Code != 200 {
 		t.Fatalf("second batch failed: %d %v", res2.Code, res2.MsgArgs)
@@ -258,7 +274,7 @@ func TestBatchCreateDevices(t *testing.T) {
 		}
 	}
 	devices, _ := svc.deviceDao.List()
-	if len(devices) != 35 {
-		t.Fatalf("total devices = %d, want 35", len(devices))
+	if len(devices) != 38 { // 30 自动 + 3 强制起始 IP + 5 续号
+		t.Fatalf("total devices = %d, want 38", len(devices))
 	}
 }
