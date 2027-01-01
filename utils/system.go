@@ -38,11 +38,17 @@ func EnsureDirExists(dirPath string) error {
 	return nil
 }
 
-// EnsureFileExists 检查文件是否存在，如果不存在则创建空文件
+// EnsureFileExists 检查文件是否存在，如果不存在则创建空文件（父目录不存在时一并创建，
+// 否则新房间 Cluster 目录尚未落盘时 adminlist 等名单文件必然创建失败刷错误日志）
 func EnsureFileExists(filePath string) error {
 	// 检查文件是否存在
 	_, err := os.Stat(filePath)
 	if os.IsNotExist(err) {
+		if dir := filepath.Dir(filePath); dir != "." && dir != "" {
+			if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+				return err
+			}
+		}
 		// 文件不存在，创建一个空文件
 		file, err := os.Create(filePath)
 		if err != nil {
