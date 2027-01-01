@@ -150,6 +150,14 @@ func gameTaskScripts() map[string]string {
 	}
 }
 
+// childPath 返回子进程应使用的 PATH：父进程环境缺失 PATH（无 PATH 的拉起方式）时补标准路径
+func childPath() string {
+	if p := os.Getenv("PATH"); p != "" {
+		return p
+	}
+	return "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+}
+
 // runGameTaskScript 在 PTY 中执行安装/更新脚本，把清洗后的输出写进任务表。
 // 用 PTY 是为了保持与人工执行一致的输出行为：apt-get / wget / SteamCMD 在管道下会
 // 退化成块缓冲，只能等到缓冲区满才吐一次，长任务看起来像卡死。
@@ -158,7 +166,20 @@ func runGameTaskScript(action, script string) {
 	defer cancel()
 
 	// 脚本名来自白名单常量；cwd 固定为工作目录，脚本内部的 pwd 依赖这一点
-	cmd := exec.CommandContext(ctx, "bash", "-lc", "./"+script)
+	// bash 必须解析成绝对路径：面板若由无 PATH 的环境拉起（setsid/supervisor 等），
+	// 裸 "bash" 会 LookPath 失败导致安装/更新一启动就报 executable not found
+	bashPath := "bash"
+	if p, err := exec.LookPath("bash"); err == nil {
+		bashPath = p
+	} else {
+		for _, cand := range []string{"/bin/bash", "/usr/bin/bash"} {
+			if _, serr := os.Stat(cand); serr == nil {
+				bashPath = cand
+				break
+			}
+		}
+	}
+	cmd := exec.CommandContext(ctx, bashPath, "-lc", "./"+script)
 	cmd.Dir = cache.CurrentDir
 	// PTY 的 stdin 是终端，apt-get 会当成有人值守：debconf 弹交互对话，Ubuntu 的
 	// needrestart 还会在装完后弹出「选择要重启哪些服务」的对话框。前端只有单向 SSE，
@@ -170,6 +191,8 @@ func runGameTaskScript(action, script string) {
 	//   - APT_LISTCHANGES_FRONTEND=none：apt-listchanges 不再分页等待按键
 	cmd.Env = append(os.Environ(),
 		"TERM=xterm-256color",
+		// 父进程 PATH 缺失时给子进程补一个标准 PATH，脚本里的 apt-get/wget/steamcmd 都要靠它找命令
+		"PATH="+childPath(),
 		"LANG=en_US.UTF-8",
 		"LC_ALL=en_US.UTF-8",
 		"DEBIAN_FRONTEND=noninteractive",
