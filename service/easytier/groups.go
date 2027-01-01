@@ -478,6 +478,34 @@ func RoomGroupName(roomID int) string {
 	return "room-" + strconv.Itoa(roomID)
 }
 
+// ValidateRoomPorts 房间建/改前的 EasyTier 侧端口预警：检查世界端口是否撞保留端口
+// （接入/RPC/WG/管理口）、其它房间组或组内非饥荒服务端口，冲突则拒绝并说明原因。
+// EasyTier 未启用时直接放行（无组网占用）；房间层 checkGamePort 仍是跨房间唯一的第一道关。
+func (s *Service) ValidateRoomPorts(roomID int, ports []int) error {
+	setting, _, ok := s.loadSetting()
+	if !ok {
+		return fmt.Errorf("读取 EasyTier 设置失败，无法校验房间端口冲突")
+	}
+	if !setting.Enabled {
+		return nil
+	}
+	if err := s.ensureGroups(setting); err != nil {
+		return err
+	}
+	groups, err := s.loadGroups(setting)
+	if err != nil {
+		return err
+	}
+	wgPort := 0
+	if setting.WgEnabled {
+		wgPort = wgPortOf(setting)
+	}
+	if p, why := easytier.RoomPortConflict(ports, setting.ListenPort, easytier.RPCPort(setting.RpcPortal), wgPort, s.mgmtPort, groups, roomID); p != 0 {
+		return fmt.Errorf("端口 %d 冲突：%s，请更换房间端口", p, why)
+	}
+	return nil
+}
+
 // SyncRoomGroup 把一个 DMP 房间同步为 EasyTier 网络组：组名 room-<id>，
 // TCP 不放行（DST 世界流量全走 UDP），UDP 放行该房间各世界的 server_port +
 // authentication_port。房间创建时端口冲突已在房间层 checkGamePort 保证

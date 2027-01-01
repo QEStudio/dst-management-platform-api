@@ -57,6 +57,9 @@ func (s *Service) Create(actor service.Actor, reqForm XRoomTotalInfo) service.Re
 	if conflictPort := s.checkGamePort(ports, 0); conflictPort != 0 {
 		return service.FailF(constant.CodeRoomPortConflict, conflictPort)
 	}
+	if err := s.checkEasytierPorts(ports, 0); err != nil {
+		return service.FailF(constant.CodeRoomPortConflict, err.Error())
+	}
 
 	// webhook url 安全检测
 	var webhooks []webhook.WebhookItem
@@ -202,6 +205,9 @@ func (s *Service) Update(actor service.Actor, reqForm XRoomTotalInfo) service.Re
 	}
 	if conflictPort := s.checkGamePort(ports, reqForm.RoomData.ID); conflictPort != 0 {
 		return service.FailF(constant.CodeRoomPortConflict, conflictPort)
+	}
+	if err := s.checkEasytierPorts(ports, reqForm.RoomData.ID); err != nil {
+		return service.FailF(constant.CodeRoomPortConflict, err.Error())
 	}
 
 	// webhook url 安全检测

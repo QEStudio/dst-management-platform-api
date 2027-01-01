@@ -35,11 +35,20 @@ type Service struct {
 type EasytierSync interface {
 	SyncRoomGroup(roomID int, roomName string, udpPorts []int) error
 	RemoveRoomGroup(roomID int) error
+	ValidateRoomPorts(roomID int, ports []int) error
 }
 
 // SetEasytierSync 接线 EasyTier 同步实现（cmd/dmp/run.go 在两边服务构造后调用）
 func (s *Service) SetEasytierSync(sync EasytierSync) {
 	s.easytierSync = sync
+}
+
+// checkEasytierPorts 房间保存前的 EasyTier 侧端口预警（保留端口/其它房间组/非饥荒服务端口）
+func (s *Service) checkEasytierPorts(ports []int, roomID int) error {
+	if s.easytierSync == nil {
+		return nil
+	}
+	return s.easytierSync.ValidateRoomPorts(roomID, ports)
 }
 
 // syncEasytierRoomGroup 按房间当前库内世界配置同步其 EasyTier 网络组

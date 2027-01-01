@@ -395,6 +395,60 @@ func ValidateSettings(s Settings, mgmtPort int) error {
 	return nil
 }
 
+// RoomPortConflict 检查房间世界端口（UDP）与 EasyTier 侧的占用冲突，返回冲突端口与原因（无冲突返回 0,""）：
+//   - 保留端口：接入监听、RPC 管理口、WG 门户、面板管理口（号码相同即冲突）
+//   - 其它房间组已占用的世界端口（excludeRoomID 为房间更新时排除自身）
+//   - 通用组/自定义组手填的非饥荒服务端口（该端口已被组网当作别的服务开放）
+//
+// 管理员组（全端口）与代理组跳过：前者语义上本就放行一切，后者不承载入站服务。
+func RoomPortConflict(ports []int, listenPort, rpcPort, wgPort, mgmtPort int, groups []Group, excludeRoomID int) (int, string) {
+	reserved := map[int]string{}
+	if listenPort >= 1 && listenPort <= 65535 {
+		reserved[listenPort] = "是 EasyTier 接入监听端口"
+	}
+	if rpcPort >= 1 && rpcPort <= 65535 {
+		reserved[rpcPort] = "是 EasyTier RPC 管理端口"
+	}
+	if wgPort >= 1 && wgPort <= 65535 {
+		reserved[wgPort] = "是 WireGuard 门户端口"
+	}
+	if mgmtPort >= 1 && mgmtPort <= 65535 {
+		reserved[mgmtPort] = "是面板管理端口"
+	}
+	for _, p := range ports {
+		if p <= 0 {
+			continue
+		}
+		if why, ok := reserved[p]; ok {
+			return p, why
+		}
+	}
+	for _, p := range ports {
+		if p <= 0 {
+			continue
+		}
+		for _, g := range groups {
+			if g.Name == GroupAdmin || g.Name == GroupProxy {
+				continue
+			}
+			if !PortContains(g.UDPPorts, p) {
+				continue
+			}
+			switch {
+			case g.RoomID > 0 && g.RoomID != excludeRoomID:
+				return p, "已被其它房间组 " + g.Name + " 占用"
+			case g.RoomID > 0:
+				continue // 自身房间组，更新场景正常
+			case g.Name == GroupDefault:
+				return p, "已在 EasyTier 通用组中作为非饥荒服务端口开放"
+			default:
+				return p, "已在 EasyTier 网络组 " + g.Name + " 中作为非饥荒服务端口开放"
+			}
+		}
+	}
+	return 0, ""
+}
+
 // ValidateGroupPorts 校验一个网络组的 TCP/UDP 放行端口：逐项合法（允许为空，
 // 空表示该组不放行）、
 // RPC 管理端口不许出现在任何组列表里、接入监听端口不许作为 UDP 服务端口。

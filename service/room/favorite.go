@@ -273,6 +273,9 @@ func (s *Service) FavoriteApply(actor service.Actor, id, gameNameInput string) s
 	if conflictPort := s.checkGamePort(ports, 0); conflictPort != 0 {
 		return service.FailF(constant.CodeRoomPortConflict, conflictPort)
 	}
+	if err := s.checkEasytierPorts(ports, 0); err != nil {
+		return service.FailF(constant.CodeRoomPortConflict, err.Error())
+	}
 
 	setting := data.RoomSettingData
 	setting.RoomID = 0

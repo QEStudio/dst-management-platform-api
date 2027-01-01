@@ -76,6 +76,38 @@ func TestValidateGroupPortsAdminExemption(t *testing.T) {
 	}
 }
 
+// 房间端口预警：保留端口、其它房间组、组内非饥荒端口分别命中；管理员组全端口不误报。
+func TestRoomPortConflict(t *testing.T) {
+	groups := []Group{
+		{Name: GroupAdmin, UDPPorts: []string{"1-65535"}},
+		{Name: GroupProxy},
+		{Name: GroupDefault, UDPPorts: []string{"53"}},
+		{Name: "game", UDPPorts: []string{"7777"}},
+		{Name: "room-3", RoomID: 3, UDPPorts: []string{"10999"}},
+	}
+	cases := []struct {
+		ports []int
+		room  int
+		want  int
+	}{
+		{[]int{11010}, 0, 11010}, // 接入监听
+		{[]int{15888}, 0, 15888}, // RPC
+		{[]int{11011}, 0, 11011}, // WG 门户
+		{[]int{8080}, 0, 8080},   // 管理口
+		{[]int{53}, 0, 53},       // 通用组手填非饥荒端口
+		{[]int{7777}, 0, 7777},   // 自定义组非饥荒端口
+		{[]int{10999}, 0, 10999}, // 其它房间组
+		{[]int{10999}, 3, 0},     // 自身房间更新放行
+		{[]int{12000}, 0, 0},     // 空闲端口放行（不被管理员全端口误报）
+	}
+	for _, tc := range cases {
+		got, why := RoomPortConflict(tc.ports, 11010, 15888, 11011, 8080, groups, tc.room)
+		if got != tc.want {
+			t.Fatalf("ports=%v room=%d: conflict=%d (%s), want %d", tc.ports, tc.room, got, why, tc.want)
+		}
+	}
+}
+
 // Hub 渲染代理出口；客户端 toml 代理组开 exit node。
 func TestRenderProxyExit(t *testing.T) {
 	cfg := Config{
