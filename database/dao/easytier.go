@@ -18,6 +18,14 @@ func NewEasytierSettingDAO(db *gorm.DB) *EasytierSettingDAO {
 	return d
 }
 
+// listenPortSeedMode 新装时决定接入端口模式：启动环境带 SERVER_PORT → 自动（env），否则手动（manual）。
+func listenPortSeedMode() string {
+	if easytier.ListenPortFromEnv() > 0 {
+		return models.EasytierListenPortEnv
+	}
+	return models.EasytierListenPortManual
+}
+
 func (d *EasytierSettingDAO) initDefault() {
 	count, err := d.Count(nil)
 	if err != nil {
@@ -26,8 +34,10 @@ func (d *EasytierSettingDAO) initDefault() {
 	if count == 0 {
 		setting := models.EasytierSetting{
 			Enabled: true,
-			// 接入端口初值取启动时环境 SERVER_PORT（面板设置保存后以库里的为准，优先于环境）
+			// 接入端口初值取启动时环境 SERVER_PORT；环境里有该变量时默认走自动模式（跟随环境变量），
+			// 否则手动模式用默认 11010（手动模式下保存后以库里的为准）
 			ListenPort:       easytier.DefaultListenPortFromEnv(),
+			ListenPortMode:   listenPortSeedMode(),
 			VirtualIP:        easytier.DefaultVirtualIP,
 			VirtualPrefixLen: easytier.DefaultPrefixLen,
 			NetworkName:      easytier.DefaultNetworkName,

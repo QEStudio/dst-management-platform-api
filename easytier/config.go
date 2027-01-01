@@ -120,15 +120,23 @@ type Group struct {
 	RoomIDs  []int // 自定义组显式关联的房间 ID：渲染时并入这些房间组的端口（"可查询/可访问的房间"）
 }
 
-// DefaultListenPortFromEnv 返回接入监听端口的环境默认值：优先取面板启动环境里的
-// SERVER_PORT（容器部署常由平台注入、仅开放这一个端口号，TCP 供面板、UDP 供本组网，
-// 协议不同同号共存），非法或未设置时回退到 11010。仅用于新建设置行时的初值，
-// 面板里保存过的设置始终优先（见 dao.EasytierSettingDAO.initDefault）。
-func DefaultListenPortFromEnv() int {
+// ListenPortFromEnv 读取启动环境里的 SERVER_PORT：合法返回其值，未设置/不合法返回 0。
+// 平台分配端口（如 simpfun 实例，UDP 接入与 TCP 面板同号不同协议共存）时以此为准：
+// 面板接入端口模式为 env（自动）时每次启动都按它生效，manual（手动）时忽略它、以保存值为准。
+func ListenPortFromEnv() int {
 	if v := strings.TrimSpace(os.Getenv("SERVER_PORT")); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 65535 {
 			return n
 		}
+	}
+	return 0
+}
+
+// DefaultListenPortFromEnv 返回接入监听端口的环境默认值：优先取 SERVER_PORT，
+// 非法或未设置时回退到 11010。仅用于新建设置行时的初值。
+func DefaultListenPortFromEnv() int {
+	if p := ListenPortFromEnv(); p > 0 {
+		return p
 	}
 	return DefaultListenPort
 }

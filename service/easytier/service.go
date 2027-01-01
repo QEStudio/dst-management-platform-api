@@ -92,7 +92,29 @@ func (s *Service) loadSetting() (*models.EasytierSetting, service.Result, bool) 
 		logger.Logger.Errorf("读取 EasyTier 设置失败, err: %v", err)
 		return nil, service.Fail(constant.CodeEasytierDBError), false
 	}
-	return setting, service.Result{}, true
+	return applyListenPortMode(setting), service.Result{}, true
+}
+
+// resolveListenPort 解析接入端口的生效值：模式为 env（自动）且环境变量 SERVER_PORT 合法时
+// 恒用环境变量（平台分配端口场景，面板里改了也会被拉回）；其余情况（manual 手动模式、
+// 老库空模式、或 env 模式但环境无此变量）用库里保存的 listen_port。
+func resolveListenPort(setting *models.EasytierSetting) int {
+	if setting.ListenPortMode == models.EasytierListenPortEnv {
+		if p := easytier.ListenPortFromEnv(); p > 0 {
+			return p
+		}
+	}
+	return setting.ListenPort
+}
+
+// applyListenPortMode 返回把 ListenPort 换成生效值的设置副本（不改库里的原始行视图，供各读路径统一使用）。
+func applyListenPortMode(setting *models.EasytierSetting) *models.EasytierSetting {
+	if setting.ListenPortMode != models.EasytierListenPortEnv {
+		return setting
+	}
+	cp := *setting
+	cp.ListenPort = resolveListenPort(setting)
+	return &cp
 }
 
 // wgPortOf 返回设置对应的门户实际监听端口（未启用返回 0）。
@@ -107,6 +129,7 @@ func subnetOfSetting(setting *models.EasytierSetting) (string, error) {
 
 // buildConfig 把库里的设置 + 密钥 + 设备登记拼成渲染输入
 func (s *Service) buildConfig(setting *models.EasytierSetting) (easytier.Config, error) {
+	setting = applyListenPortMode(setting)
 	secret, err := s.mgr.EnsureSecret()
 	if err != nil {
 		return easytier.Config{}, err

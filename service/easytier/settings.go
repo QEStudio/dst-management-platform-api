@@ -18,9 +18,11 @@ import (
 // 不再经本接口下发；保留字段兼容旧版前端整表提交）。
 // NetworkSecret 非空才改（只写不回读）：改网络密码会让已接入客户端失效，须同步更新客户端。
 type SettingsRequest struct {
-	Enabled    bool   `json:"enabled"`
-	ListenPort int    `json:"listenPort"`
-	VirtualIP  string `json:"virtualIP"`
+	Enabled    bool `json:"enabled"`
+	ListenPort int  `json:"listenPort"`
+	// ListenPortMode 接入端口模式：env=自动跟随环境变量 SERVER_PORT，manual=手动指定（以 ListenPort 为准）；空=保持原模式
+	ListenPortMode string `json:"listenPortMode"`
+	VirtualIP      string `json:"virtualIP"`
 	// VirtualPrefixLen 虚拟网段前缀长度（24≈253 台 / 20≈4094 台 / 16≈6.5 万台）；0 表示保持库内原值
 	VirtualPrefixLen int    `json:"virtualPrefixLen"`
 	NetworkName      string `json:"networkName"`
@@ -54,11 +56,12 @@ type SettingsView struct {
 	RuntimeDir             string `json:"runtimeDir"`
 	AdminJoinFile          string `json:"adminJoinFile"`        // 管理员接入信息文件（数据目录 easytier/admin-join.txt）
 	ListenPortEnvDefault   int    `json:"listenPortEnvDefault"` // 环境 SERVER_PORT 派生的初值（面板里存过的 listenPort 优先于它）
+	ServerPortEnv          int    `json:"serverPortEnv"`        // 当前进程环境变量 SERVER_PORT 的值（未设置/不合法为 0），自动模式以它为准
 	EffectiveWgPort        int    `json:"effectiveWgPort"`      // 门户实际监听 UDP 端口（未启用为 0；存的 wgPort=0 时为 listenPort+1）
 }
 
 func (s *Service) toView(setting *models.EasytierSetting) SettingsView {
-	view := SettingsView{EasytierSetting: *setting, NoTun: true, MgmtPort: s.mgmtPort, RuntimeDir: s.mgr.RuntimeDir(), AdminJoinFile: s.mgr.AdminJoinFile(), ListenPortEnvDefault: easytier.DefaultListenPortFromEnv(), EffectiveWgPort: wgPortOf(setting)}
+	view := SettingsView{EasytierSetting: *setting, NoTun: true, MgmtPort: s.mgmtPort, RuntimeDir: s.mgr.RuntimeDir(), AdminJoinFile: s.mgr.AdminJoinFile(), ListenPortEnvDefault: easytier.DefaultListenPortFromEnv(), ServerPortEnv: easytier.ListenPortFromEnv(), EffectiveWgPort: wgPortOf(setting)}
 	if subnet, err := subnetOfSetting(setting); err == nil {
 		view.VirtualSubnet = subnet
 		view.VirtualCapacity = easytier.AddressCapacity(setting.VirtualPrefixLen)
@@ -128,7 +131,25 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 	}
 	newSetting := *old
 	newSetting.Enabled = req.Enabled
-	newSetting.ListenPort = req.ListenPort
+	// 接入端口模式：空保持原模式（老库空值按 manual）；env 时生效值恒为环境变量 SERVER_PORT，
+	// 保存进库的 listen_port 同步写生效值（环境缺变量时保留本次提交值作兜底）；manual 时以提交值为准
+	listenPortMode := old.ListenPortMode
+	if strings.TrimSpace(req.ListenPortMode) != "" {
+		listenPortMode = strings.TrimSpace(req.ListenPortMode)
+	}
+	if listenPortMode != models.EasytierListenPortEnv && listenPortMode != models.EasytierListenPortManual {
+		return service.FailF(constant.CodeEasytierBadRequest, "接入端口模式不合法（须为自动 env 或手动 manual）")
+	}
+	newSetting.ListenPortMode = listenPortMode
+	if listenPortMode == models.EasytierListenPortEnv {
+		if p := easytier.ListenPortFromEnv(); p > 0 {
+			newSetting.ListenPort = p
+		} else {
+			newSetting.ListenPort = req.ListenPort
+		}
+	} else {
+		newSetting.ListenPort = req.ListenPort
+	}
 	newSetting.VirtualIP = strings.TrimSpace(req.VirtualIP)
 	if req.VirtualPrefixLen != 0 {
 		newSetting.VirtualPrefixLen = req.VirtualPrefixLen
@@ -242,6 +263,7 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 	if s.mgr.Running() {
 		restart := secretChanged ||
 			old.ListenPort != newSetting.ListenPort ||
+			old.ListenPortMode != newSetting.ListenPortMode ||
 			old.VirtualIP != newSetting.VirtualIP ||
 			easytier.NormalizePrefixLen(old.VirtualPrefixLen) != easytier.NormalizePrefixLen(newSetting.VirtualPrefixLen) ||
 			old.NetworkName != newSetting.NetworkName ||

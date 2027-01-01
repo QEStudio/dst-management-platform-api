@@ -10,6 +10,13 @@ const (
 	EasytierGroupProxy   = "proxy"
 )
 
+// 接入端口模式：env=自动跟随启动环境变量 SERVER_PORT（平台分配端口场景，覆盖保存值）；
+// manual=手动指定，以面板保存的 listen_port 为准（默认，老库兼容）。
+const (
+	EasytierListenPortManual = "manual"
+	EasytierListenPortEnv    = "env"
+)
+
 // EasytierGroup 是一个网络组：组名 + 本组放行端口（TCP/UDP 各一份，
 // 逗号分隔的端口/范围字符串，与 easytier_settings 的端口列同格式）。
 // 设备按 group_name 归组，只能访问本组端口；内置组 default/admin 各自的
@@ -42,10 +49,12 @@ func (EasytierGroup) TableName() string {
 // EasytierSetting 是 EasyTier Hub 服务器的单行设置（全表只保留一行，DAO 初始化时补默认值）。
 // 网络密钥不在库里：单独存放在数据目录 easytier/.secret（0600），与 server/start.sh 一致。
 type EasytierSetting struct {
-	ID         int    `gorm:"primaryKey;not null;column:id" json:"id"`
-	Enabled    bool   `gorm:"column:enabled;default:true" json:"enabled"` // 面板启动时是否自动拉起服务器
-	ListenPort int    `gorm:"column:listen_port;default:11010" json:"listenPort"`
-	VirtualIP  string `gorm:"column:virtual_ip;default:10.144.144.1" json:"virtualIP"`
+	ID         int  `gorm:"primaryKey;not null;column:id" json:"id"`
+	Enabled    bool `gorm:"column:enabled;default:true" json:"enabled"` // 面板启动时是否自动拉起服务器
+	ListenPort int  `gorm:"column:listen_port;default:11010" json:"listenPort"`
+	// ListenPortMode 接入端口模式：env=自动（SERVER_PORT 环境变量优先），manual/fallback=手动指定（本列保存值）
+	ListenPortMode string `gorm:"column:listen_port_mode;default:manual" json:"listenPortMode"`
+	VirtualIP      string `gorm:"column:virtual_ip;default:10.144.144.1" json:"virtualIP"`
 	// VirtualPrefixLen 虚拟网段前缀长度（24≈253 台 / 20≈4094 台 / 16≈6.5 万台），改大网段即得更多地址；老库为 0 表示 /24
 	VirtualPrefixLen int    `gorm:"column:virtual_prefix_len;default:24" json:"virtualPrefixLen"`
 	NetworkName      string `gorm:"column:network_name;default:easylan" json:"networkName"`

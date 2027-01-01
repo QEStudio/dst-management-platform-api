@@ -45,11 +45,12 @@ func (s *Service) SubscribePort() int {
 // 端口时在接入端口号的 TCP 上监听；其余情况不另起监听。监听失败只记 Warn 不阻断。
 // 由 Autostart 与设置保存后调用，与 easytier-core 进程的启停相互独立。
 func (s *Service) syncSubscribeServer() {
-	setting, err := s.settingDao.Get()
+	rawSetting, err := s.settingDao.Get()
 	if err != nil {
 		logger.Logger.Warnf("同端口订阅服务读取设置失败: %v", err)
 		return
 	}
+	setting := applyListenPortMode(rawSetting)
 	target := 0
 	if setting.Enabled && setting.ListenPort > 0 && setting.ListenPort != s.mgmtPort {
 		target = setting.ListenPort
