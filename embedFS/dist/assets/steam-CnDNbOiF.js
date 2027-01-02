@@ -1,0 +1,1 @@
+import{L as e,d as t}from"./runtime-core.esm-bundler-CqAG8Bfi.js";import n from"./singleLog-CrrqMQ3_.js";var r={__name:`steam`,setup(r){return(r,i)=>(e(),t(n,{type:`steam`}))}};export{r as default};
