@@ -157,6 +157,9 @@ func OnlinePlayerGet(interval, saveTime int, uidMapEnable bool) {
 
 func SystemMetricsGet(maxHour int) {
 	netUP, netDown := utils.NetStatus()
+	load1, load5, load15 := utils.LoadAvg()
+	diskRead, diskWrite := utils.DiskIOStatus()
+	container := utils.ContainerSampleNow()
 	sysMetrics := cache.SysMetrics{
 		Timestamp:   utils.GetTimestamp(),
 		Cpu:         utils.CpuUsage(),
@@ -164,6 +167,23 @@ func SystemMetricsGet(maxHour int) {
 		NetUplink:   netUP,
 		NetDownlink: netDown,
 		Disk:        utils.DiskUsage(),
+
+		Load1:  load1,
+		Load5:  load5,
+		Load15: load15,
+		Swap:   utils.SwapUsage(),
+
+		DiskReadRate:  diskRead,
+		DiskWriteRate: diskWrite,
+
+		ContainerAvailable: container.Available,
+		ContainerCpu:       container.CpuPercent,
+		CpuLimitCores:      container.CpuLimitCores,
+		ContainerMemory:    container.MemoryPercent,
+		ContainerMemUsed:   container.MemoryUsedBytes,
+		ContainerMemLimit:  container.MemoryLimitBytes,
+		ContainerSwap:      container.SwapPercent,
+		ContainerSwapUsed:  container.SwapUsedBytes,
 	}
 
 	cache.SystemMetricsMutex.Lock()

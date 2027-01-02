@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"strconv"
+
 	"dst-management-platform-api/constant"
 	"dst-management-platform-api/logger"
 	"dst-management-platform-api/middleware"
@@ -42,7 +44,8 @@ func (h *Handler) infoBaseGet(c *gin.Context) {
 }
 
 func (h *Handler) infoSysGet(c *gin.Context) {
-	message.Respond(c, h.svc.InfoSys())
+	roomID, _ := strconv.Atoi(c.Query("roomID"))
+	message.Respond(c, h.svc.InfoSys(middleware.Actor(c), roomID))
 }
 
 func (h *Handler) connectionCodeGet(c *gin.Context) {

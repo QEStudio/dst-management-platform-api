@@ -13,10 +13,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
 	"github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
@@ -860,6 +862,67 @@ func DiskUsage() float64 {
 		return 0
 	}
 	return usage.UsedPercent
+}
+
+// LoadAvg 获取系统负载（1/5/15 分钟），读取失败返回全零
+func LoadAvg() (load1, load5, load15 float64) {
+	avg, err := load.Avg()
+	if err != nil {
+		return 0, 0, 0
+	}
+	return avg.Load1, avg.Load5, avg.Load15
+}
+
+// SwapUsage 获取宿主机 Swap 使用率（%），读取失败返回 0
+func SwapUsage() float64 {
+	swap, err := mem.SwapMemory()
+	if err != nil {
+		return 0
+	}
+	return swap.UsedPercent
+}
+
+var (
+	diskIOStateMu      sync.Mutex
+	lastDiskReadBytes  uint64
+	lastDiskWriteBytes uint64
+	lastDiskIOTimes    time.Time
+	lastDiskIOInit     bool
+)
+
+// DiskIOStatus 返回全盘读写速率（KB/s，相对上次调用的增量平均值），
+// 首次调用或时间窗口异常时返回 0。容器内通过 /proc/diskstats 读到的仍是
+// 宿主机磁盘总量，监控页在容器视角下也按此口径展示（无容器专属 IO 统计来源时）。
+func DiskIOStatus() (readKBps, writeKBps float64) {
+	counters, err := disk.IOCounters()
+	if err != nil {
+		return 0, 0
+	}
+
+	var totalRead, totalWrite uint64
+	for _, c := range counters {
+		totalRead += c.ReadBytes
+		totalWrite += c.WriteBytes
+	}
+
+	now := time.Now()
+	diskIOStateMu.Lock()
+	defer diskIOStateMu.Unlock()
+
+	if lastDiskIOInit && now.After(lastDiskIOTimes) && totalRead >= lastDiskReadBytes && totalWrite >= lastDiskWriteBytes {
+		windowSec := now.Sub(lastDiskIOTimes).Seconds()
+		if windowSec > 0 {
+			readKBps = float64(totalRead-lastDiskReadBytes) / 1024 / windowSec
+			writeKBps = float64(totalWrite-lastDiskWriteBytes) / 1024 / windowSec
+		}
+	}
+
+	lastDiskReadBytes = totalRead
+	lastDiskWriteBytes = totalWrite
+	lastDiskIOTimes = now
+	lastDiskIOInit = true
+
+	return readKBps, writeKBps
 }
 
 func findMountPoint(path string) string {
