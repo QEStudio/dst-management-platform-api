@@ -15,5 +15,5 @@ var (
 	AIBaseSettingKey = "ai_base_setting"
 	// DiagnosisAISettingKey 保存 AI 诊断专用的 LLM 配置。
 	DiagnosisAISettingKey = "ai_diagnosis_setting"
-	ReadmeKey             = "readme"
+	ReadmeKey             = "readme_simpfun_guide_v1"
 )
