@@ -25,6 +25,11 @@ func (s *Service) GlobalSettingsGet() service.Result {
 		return service.Fail(constant.CodePlatformDBError)
 	}
 
+	// 历史行没有采样间隔（0）：回填当前生效值，前端直接展示、不必先改一遍才能保存
+	if globalSettings.SysMetricsInterval <= 0 {
+		globalSettings.SysMetricsInterval = scheduler.CurrentSysMetricsInterval()
+	}
+
 	return service.Success(globalSettings)
 }
 
