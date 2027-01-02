@@ -40,6 +40,8 @@ func (h *Handler) RegisterRoutes(r *gin.Engine) {
 		// 订阅下发：公开组（不走 TokenCheck），凭设备/组令牌拉取接入配置（ET toml / WG .conf / v2rayN 订阅）
 		pub := v.Group("easytier")
 		pub.GET("/subscribe/:token", h.subscribeGet)
+		pub.GET("/subscribe/:token/server-info", h.serverInfoGet)
 		pub.GET("/subscribe-group/:token", h.groupSubscribeGet)
+		pub.GET("/subscribe-group/:token/server-info", h.groupServerInfoGet)
 	}
 }

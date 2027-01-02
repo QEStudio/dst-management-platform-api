@@ -115,6 +115,56 @@ func (s *Service) deviceServerInfo(setting *models.EasytierSetting, isAdmin bool
 	return setting.VirtualIP, easytier.PortsString(effTCP), easytier.PortsString(effUDP)
 }
 
+// ServerPortsInfo 服务器侧实时信息：Hub 虚拟 IP + 设备所属组生效端口范围。
+// 客户端编辑窗打开时凭订阅令牌现拉现显（不信任节点本地存的订阅副本）。
+type ServerPortsInfo struct {
+	HubVirtualIP string `json:"hubVirtualIp"`
+	TCPPorts     string `json:"tcpPorts"`
+	UDPPorts     string `json:"udpPorts"`
+	Group        string `json:"group"`
+}
+
+// ServerInfoByDeviceToken 设备令牌换服务器端口信息；403=设备已禁用，404=令牌无效。
+func (s *Service) ServerInfoByDeviceToken(token string) (*ServerPortsInfo, int) {
+	device, err := s.deviceDao.GetBySubscribeToken(token)
+	if err != nil {
+		return nil, 404
+	}
+	if !device.Enabled {
+		return nil, 403
+	}
+	setting, _, ok := s.loadSetting()
+	if !ok {
+		return nil, 500
+	}
+	hubIP, tcpPorts, udpPorts := s.deviceServerInfo(setting, device.IsAdmin, device.Group)
+	return &ServerPortsInfo{
+		HubVirtualIP: hubIP,
+		TCPPorts:     tcpPorts,
+		UDPPorts:     udpPorts,
+		Group:        easytier.EffectiveGroupOf(easytier.Device{IsAdmin: device.IsAdmin, Group: device.Group}),
+	}, 200
+}
+
+// ServerInfoByGroupToken 组令牌换该组生效端口信息（组订阅的客户端节点没有设备令牌）。
+func (s *Service) ServerInfoByGroupToken(token string) (*ServerPortsInfo, int) {
+	group, err := s.groupDao.GetBySubscribeToken(token)
+	if err != nil {
+		return nil, 404
+	}
+	setting, _, ok := s.loadSetting()
+	if !ok {
+		return nil, 500
+	}
+	hubIP, tcpPorts, udpPorts := s.deviceServerInfo(setting, false, group.Name)
+	return &ServerPortsInfo{
+		HubVirtualIP: hubIP,
+		TCPPorts:     tcpPorts,
+		UDPPorts:     udpPorts,
+		Group:        easytier.EffectiveGroupOf(easytier.Device{Group: group.Name}),
+	}, 200
+}
+
 func (s *Service) SubscribeConfig(token, queryPeer, reqHost, format string) (string, int) {
 	device, err := s.deviceDao.GetBySubscribeToken(token)
 	if err != nil {

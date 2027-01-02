@@ -132,6 +132,27 @@ func (h *Handler) subscribeGet(c *gin.Context) {
 	c.Data(200, "text/plain; charset=utf-8", []byte(text))
 }
 
+// serverInfoGet 凭设备订阅令牌返回服务器侧 Hub 虚拟 IP 与本组生效端口范围（JSON），
+// 供客户端编辑窗只读展示；令牌即凭证，与订阅下发同级。
+func (h *Handler) serverInfoGet(c *gin.Context) {
+	info, status := h.svc.ServerInfoByDeviceToken(c.Param("token"))
+	if status != 200 {
+		c.String(status, "订阅链接无效或已失效")
+		return
+	}
+	c.JSON(200, info)
+}
+
+// groupServerInfoGet 组订阅令牌版（组订阅行没有设备令牌，端口按组生效范围返回）。
+func (h *Handler) groupServerInfoGet(c *gin.Context) {
+	info, status := h.svc.ServerInfoByGroupToken(c.Param("token"))
+	if status != 200 {
+		c.String(status, "订阅链接无效或已失效")
+		return
+	}
+	c.JSON(200, info)
+}
+
 func (h *Handler) clientConfigGet(c *gin.Context) {
 	deviceID, _ := strconv.Atoi(c.Query("deviceId"))
 	message.Respond(c, h.svc.ClientConfig(deviceID))
