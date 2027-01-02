@@ -25,7 +25,9 @@ var Easytier = NewExtendedI18n(map[string]Text{
 	"easytier group updated":             {ZH: "网络组已更新", EN: "Network Group Updated"},
 	"easytier group deleted":             {ZH: "网络组已删除", EN: "Network Group Deleted"},
 	"easytier device created":            {ZH: "设备已登记", EN: "Device Created"},
+	"easytier devices batch created":     {ZH: "批量创建设备完成", EN: "Devices Batch Created"},
 	"easytier subscribe link":            {ZH: "订阅链接已生成", EN: "Subscribe Link Ready"},
+	"easytier group subscribe link":      {ZH: "组订阅链接已生成", EN: "Group Subscribe Link Ready"},
 	"easytier device updated":            {ZH: "设备已更新", EN: "Device Updated"},
 	"easytier device deleted":            {ZH: "设备已删除", EN: "Device Deleted"},
 })
