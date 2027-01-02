@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 )
 
 var Jobs []JobConfig
 
 const (
-	SystemMetricsGetInInterval      = 10 // 10秒（细采样让监控曲线平滑可读，保留时长按 SysMetricsSetting 小时折算样本数）
+	// DefaultSysMetricsInterval 未配置时的系统监控默认采样间隔（秒）
+	DefaultSysMetricsInterval = 2
 	RoomMetricsGetInInterval        = 1 // 1分钟
 	InternetIPUpdateInterval        = 6 // 6小时
 	ModDownloadCleanInterval        = 1 // 1分钟
@@ -22,6 +24,34 @@ const (
 
 // 监控数据的默认保留时长（小时），与全局设置中的系统监控数据保留时长保持一致
 const defaultMetricsSaveHours = 6
+
+// 系统监控采样间隔（秒），由全局设置 SysMetricsInterval 驱动（任务注册与设置保存时更新），
+// 采样/保留折算与接口查询均以此为准，避免各处按固定间隔估算样本数
+var sysMetricsIntervalSec atomic.Int64
+
+func init() {
+	sysMetricsIntervalSec.Store(DefaultSysMetricsInterval)
+}
+
+// SetSysMetricsInterval 设置系统监控采样间隔（秒）：<=0 取默认值，钳制到 2-300，返回生效值
+func SetSysMetricsInterval(sec int) int {
+	if sec <= 0 {
+		sec = DefaultSysMetricsInterval
+	}
+	if sec < 2 {
+		sec = 2
+	}
+	if sec > 300 {
+		sec = 300
+	}
+	sysMetricsIntervalSec.Store(int64(sec))
+	return sec
+}
+
+// CurrentSysMetricsInterval 返回当前生效的系统监控采样间隔（秒）
+func CurrentSysMetricsInterval() int {
+	return int(sysMetricsIntervalSec.Load())
+}
 
 const (
 	PlayerUpdateModFalseInterval = 60 // 60秒
@@ -54,7 +84,7 @@ func initJobs() {
 			Func:     SystemMetricsGet,
 			Args:     []any{globalSetting.SysMetricsSetting},
 			TimeType: SecondType,
-			Interval: SystemMetricsGetInInterval,
+			Interval: SetSysMetricsInterval(globalSetting.SysMetricsInterval),
 			DayAt:    "",
 		})
 	}

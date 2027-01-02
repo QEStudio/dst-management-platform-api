@@ -793,53 +793,46 @@ func MemoryUsage() float64 {
 	return vmStat.UsedPercent
 }
 
-// NetStatus 获取网络使用情况
+var (
+	netStatusMu      sync.Mutex
+	lastNetSentBytes uint64
+	lastNetRecvBytes uint64
+	lastNetTime      time.Time
+	lastNetInit      bool
+)
+
+// NetStatus 获取网络使用情况（KB/s）：相对上次调用的增量平均速率，与采样间隔解耦，
+// 不再阻塞等待固定窗口；首次调用返回 0,0。容器内 /proc/net/dev 为当前网络命名空间计数。
 func NetStatus() (float64, float64) {
-	// 获取初始的网络统计信息
-	initialCounters, err := net.IOCounters(true)
+	counters, err := net.IOCounters(true)
 	if err != nil {
 		return 0, 0
 	}
 
-	// 记录初始时间
-	initialTime := time.Now()
-
-	// 等待0.5秒
-	time.Sleep(500 * time.Millisecond)
-
-	// 获取新的网络统计信息
-	newCounters, err := net.IOCounters(true)
-	if err != nil {
-		return 0, 0
+	var totalSent, totalRecv uint64
+	for _, counter := range counters {
+		totalSent += counter.BytesSent
+		totalRecv += counter.BytesRecv
 	}
 
-	// 记录新时间
-	newTime := time.Now()
+	now := time.Now()
+	netStatusMu.Lock()
+	defer netStatusMu.Unlock()
 
-	// 计算时间差（秒）
-	timeDiff := newTime.Sub(initialTime).Seconds()
-
-	// 计算所有接口的总数据
-	var (
-		totalSentBytes float64
-		totalRecvBytes float64
-	)
-	for i, counter := range newCounters {
-		if i < len(initialCounters) {
-			sentBytes := float64(counter.BytesSent - initialCounters[i].BytesSent)
-			recvBytes := float64(counter.BytesRecv - initialCounters[i].BytesRecv)
-			totalSentBytes += sentBytes
-			totalRecvBytes += recvBytes
+	var uplinkKBps, downlinkKBps float64
+	if lastNetInit && now.After(lastNetTime) && totalSent >= lastNetSentBytes && totalRecv >= lastNetRecvBytes {
+		if windowSec := now.Sub(lastNetTime).Seconds(); windowSec > 0 {
+			uplinkKBps = float64(totalSent-lastNetSentBytes) / 1024 / windowSec
+			downlinkKBps = float64(totalRecv-lastNetRecvBytes) / 1024 / windowSec
 		}
 	}
 
-	// 计算总数据速率（KB/s）
-	totalSentKB := totalSentBytes / 1024.0
-	totalUplinkKBps := totalSentKB / timeDiff
-	totalRecvKB := totalRecvBytes / 1024.0
-	totalDownlinkKBps := totalRecvKB / timeDiff
+	lastNetSentBytes = totalSent
+	lastNetRecvBytes = totalRecv
+	lastNetTime = now
+	lastNetInit = true
 
-	return totalUplinkKBps, totalDownlinkKBps
+	return uplinkKBps, downlinkKBps
 }
 
 // diskUsageOf 获取 path 所在挂载点的磁盘用量；挂载点探测失败时回退根目录

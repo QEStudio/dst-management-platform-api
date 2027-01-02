@@ -209,7 +209,11 @@ func SystemMetricsGet(maxHour int) {
 		sysMetrics.NetUplink = 0
 		sysMetrics.NetDownlink = 0
 	}
-	if maxSamples := maxHour * 3600 / SystemMetricsGetInInterval; maxSamples > 0 && len(cache.SystemMetrics) > maxSamples {
+	maxSamples := maxHour * 3600 / CurrentSysMetricsInterval()
+	if maxSamples > 200000 { // 样本数硬上限，避免极端配置（长保留+密采样）下缓存无限膨胀
+		maxSamples = 200000
+	}
+	if maxSamples > 0 && len(cache.SystemMetrics) > maxSamples {
 		cache.SystemMetrics = cache.SystemMetrics[1:]
 	}
 	cache.SystemMetrics = append(cache.SystemMetrics, sysMetrics)

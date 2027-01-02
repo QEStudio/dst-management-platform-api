@@ -97,15 +97,17 @@ func (s *Service) GlobalSettingsPost(actor service.Actor, reqForm models.GlobalS
 		cache.PlayersStatisticMutex.Unlock()
 	}
 
-	if dbGlobalSettings.SysMetricsEnable != reqForm.SysMetricsEnable || dbGlobalSettings.SysMetricsSetting != reqForm.SysMetricsSetting {
+	if dbGlobalSettings.SysMetricsEnable != reqForm.SysMetricsEnable || dbGlobalSettings.SysMetricsSetting != reqForm.SysMetricsSetting || dbGlobalSettings.SysMetricsInterval != reqForm.SysMetricsInterval {
 		needUpdateDB = true
+		// 采样间隔钳制后写回，保证落库值与实际生效值一致
+		reqForm.SysMetricsInterval = scheduler.SetSysMetricsInterval(reqForm.SysMetricsInterval)
 		if reqForm.SysMetricsEnable {
 			err = scheduler.UpdateJob(&scheduler.JobConfig{
 				Name:     "systemMetricsGet",
 				Func:     scheduler.SystemMetricsGet,
 				Args:     []any{reqForm.SysMetricsSetting},
 				TimeType: scheduler.SecondType,
-				Interval: scheduler.SystemMetricsGetInInterval,
+				Interval: scheduler.CurrentSysMetricsInterval(),
 				DayAt:    "",
 			})
 			if err != nil {

@@ -62,7 +62,7 @@ func (s *Service) Overview() service.Result {
 	// 1小时cpu内存网络最大值
 	cache.SystemMetricsMutex.RLock()
 	systemMetricsLength := len(cache.SystemMetrics)
-	reqLength := 3600 / scheduler.SystemMetricsGetInInterval
+	reqLength := 3600 / scheduler.CurrentSysMetricsInterval()
 	var systemMetricsData []cache.SysMetrics
 	if systemMetricsLength > reqLength {
 		systemMetricsData = cache.SystemMetrics[systemMetricsLength-reqLength:]
@@ -173,9 +173,9 @@ func (s *Service) OSInfoGet() service.Result {
 func (s *Service) Metrics(timeRange int) service.Result {
 	cache.SystemMetricsMutex.RLock()
 	systemMetricsLength := len(cache.SystemMetrics)
-	reqLength := timeRange * 3600 / scheduler.SystemMetricsGetInInterval
+	reqLength := timeRange * 3600 / scheduler.CurrentSysMetricsInterval()
 	if reqLength <= 0 {
-		reqLength = 3600 / scheduler.SystemMetricsGetInInterval // 默认1小时
+		reqLength = 3600 / scheduler.CurrentSysMetricsInterval() // 默认1小时
 	}
 
 	var result service.Result
