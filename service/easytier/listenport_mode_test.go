@@ -57,7 +57,7 @@ func TestListenPortModeSettingsUpdate(t *testing.T) {
 	if err := db.Create(&setting).Error; err != nil {
 		t.Fatal(err)
 	}
-	svc := New(dao.NewEasytierSettingDAO(db), dao.NewEasytierDeviceDAO(db), dao.NewEasytierGroupDAO(db), t.TempDir(), "", "", 8080)
+	svc := New(dao.NewEasytierSettingDAO(db), dao.NewEasytierDeviceDAO(db), dao.NewEasytierGroupDAO(db), nil, nil, t.TempDir(), "", "", 8080)
 	actor := service.Actor{Username: "port-test", Path: "test/port"}
 
 	base := SettingsRequest{

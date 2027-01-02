@@ -27,6 +27,8 @@ type Service struct {
 	settingDao *dao.EasytierSettingDAO
 	deviceDao  *dao.EasytierDeviceDAO
 	groupDao   *dao.EasytierGroupDAO
+	roomDao    *dao.RoomDAO // 服务列表展示（房间游戏端口由服务端标记下发）
+	worldDao   *dao.WorldDAO
 	mgr        *easytier.Manager
 	mgmtPort   int // DMP 自身监听端口（-bind），管理口内置防火墙的雕刻对象
 
@@ -42,11 +44,13 @@ type Service struct {
 }
 
 // New 创建 Service（Manager 内部构造，运行时目录由 run.go 按 dbpath 传入）
-func New(settingDao *dao.EasytierSettingDAO, deviceDao *dao.EasytierDeviceDAO, groupDao *dao.EasytierGroupDAO, runtimeDir, coreOverride, cliOverride string, mgmtPort int) *Service {
+func New(settingDao *dao.EasytierSettingDAO, deviceDao *dao.EasytierDeviceDAO, groupDao *dao.EasytierGroupDAO, roomDao *dao.RoomDAO, worldDao *dao.WorldDAO, runtimeDir, coreOverride, cliOverride string, mgmtPort int) *Service {
 	return &Service{
 		settingDao: settingDao,
 		deviceDao:  deviceDao,
 		groupDao:   groupDao,
+		roomDao:    roomDao,
+		worldDao:   worldDao,
 		mgr:        easytier.NewManager(runtimeDir, coreOverride, cliOverride),
 		mgmtPort:   mgmtPort,
 	}

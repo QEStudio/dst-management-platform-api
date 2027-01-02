@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"dst-management-platform-api/constant"
@@ -118,10 +119,63 @@ func (s *Service) deviceServerInfo(setting *models.EasytierSetting, isAdmin bool
 // ServerPortsInfo 服务器侧实时信息：Hub 虚拟 IP + 设备所属组生效端口范围。
 // 客户端编辑窗打开时凭订阅令牌现拉现显（不信任节点本地存的订阅副本）。
 type ServerPortsInfo struct {
-	HubVirtualIP string `json:"hubVirtualIp"`
-	TCPPorts     string `json:"tcpPorts"`
-	UDPPorts     string `json:"udpPorts"`
-	Group        string `json:"group"`
+	HubVirtualIP string         `json:"hubVirtualIp"`
+	TCPPorts     string         `json:"tcpPorts"`
+	UDPPorts     string         `json:"udpPorts"`
+	Group        string         `json:"group"`
+	Services     []ServerService `json:"services"` // 服务端单独标记的已有服务端口列表
+}
+
+// ServerService 服务器上由服务端标记的一个对外服务端口（地址为 Hub 虚拟 IP）。
+type ServerService struct {
+	Proto   string `json:"proto"`
+	Port    string `json:"port"`
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// buildServerServices 汇总服务器已有服务（面板/EasyTier Hub/WireGuard/各 DST 房间世界端口），
+// 全部以 Hub 虚拟 IP 地址给出；房间端口不存在于数据库或为 0 跳过。
+func (s *Service) buildServerServices(setting *models.EasytierSetting) []ServerService {
+	hubIP := setting.VirtualIP
+	services := []ServerService{}
+	addr := func(port int) string { return fmt.Sprintf("%s:%d", hubIP, port) }
+	if setting.ListenPort > 0 {
+		services = append(services,
+			ServerService{Proto: "TCP", Port: strconv.Itoa(setting.ListenPort), Name: "DMP 面板 / EasyTier Hub", Address: addr(setting.ListenPort)},
+			ServerService{Proto: "UDP", Port: strconv.Itoa(setting.ListenPort), Name: "EasyTier Hub", Address: addr(setting.ListenPort)},
+		)
+	}
+	if setting.WgEnabled && setting.WgPort > 0 {
+		services = append(services, ServerService{Proto: "UDP", Port: strconv.Itoa(setting.WgPort), Name: "WireGuard", Address: addr(setting.WgPort)})
+	}
+	if s.roomDao != nil && s.worldDao != nil {
+		if rooms, err := s.roomDao.ListRooms(nil, "", 1, 10000); err == nil && rooms != nil {
+			for _, room := range rooms.Data {
+				worlds, werr := s.worldDao.GetWorldsByRoomID(room.ID)
+				if werr != nil || worlds == nil {
+					continue
+				}
+				for i, w := range *worlds {
+					worldName := w.WorldName
+					if worldName == "" {
+						worldName = fmt.Sprintf("世界%d", i+1)
+					}
+					base := room.GameName + "·" + worldName
+					if w.ServerPort > 0 {
+						services = append(services, ServerService{Proto: "UDP", Port: strconv.Itoa(w.ServerPort), Name: base + " 游戏", Address: addr(w.ServerPort)})
+					}
+					if w.MasterServerPort > 0 {
+						services = append(services, ServerService{Proto: "TCP", Port: strconv.Itoa(w.MasterServerPort), Name: base + " 主连接", Address: addr(w.MasterServerPort)})
+					}
+					if w.AuthenticationPort > 0 {
+						services = append(services, ServerService{Proto: "UDP", Port: strconv.Itoa(w.AuthenticationPort), Name: base + " 认证", Address: addr(w.AuthenticationPort)})
+					}
+				}
+			}
+		}
+	}
+	return services
 }
 
 // ServerInfoByDeviceToken 设备令牌换服务器端口信息；403=设备已禁用，404=令牌无效。
@@ -143,6 +197,7 @@ func (s *Service) ServerInfoByDeviceToken(token string) (*ServerPortsInfo, int) 
 		TCPPorts:     tcpPorts,
 		UDPPorts:     udpPorts,
 		Group:        easytier.EffectiveGroupOf(easytier.Device{IsAdmin: device.IsAdmin, Group: device.Group}),
+		Services:     s.buildServerServices(setting),
 	}, 200
 }
 
@@ -162,6 +217,7 @@ func (s *Service) ServerInfoByGroupToken(token string) (*ServerPortsInfo, int) {
 		TCPPorts:     tcpPorts,
 		UDPPorts:     udpPorts,
 		Group:        easytier.EffectiveGroupOf(easytier.Device{Group: group.Name}),
+		Services:     s.buildServerServices(setting),
 	}, 200
 }
 
