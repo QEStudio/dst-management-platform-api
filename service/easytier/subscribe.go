@@ -99,6 +99,22 @@ func (s *Service) newSubscribeToken() (string, error) {
 // （门户未开启时 403），format=v2ray 下发 v2rayN 订阅行，其余一律下发 easytier client.toml。
 // queryPeer/reqHost 为玩家拨入 Hub 主机的两个来源（?peer= 参数与请求 Host），service 内按 ?peer= > 设置的公网地址 > Host 解析。
 // 返回的第二个值是 HTTP 状态：404 令牌不存在、403 设备已禁用/门户未开启、500 服务端问题。
+// deviceServerInfo 返回设备所属组生效的 TCP/UDP 端口范围与 Hub 虚拟 IP，
+// 随订阅 URI 下发（&hub=&tcp=&udp=）供客户端编辑窗只读展示「服务器支持访问哪些端口」。
+func (s *Service) deviceServerInfo(setting *models.EasytierSetting, isAdmin bool, group string) (string, string, string) {
+	allGroups, _ := s.loadGroups(setting)
+	cfg := easytier.Config{
+		Settings: easytier.Settings{
+			ListenPort: setting.ListenPort, RpcPortal: setting.RpcPortal,
+			WgEnabled: setting.WgEnabled, WgPort: setting.WgPort,
+		},
+		MgmtPort: s.mgmtPort,
+		Groups:   allGroups,
+	}
+	effTCP, effUDP := cfg.EffectiveGroupPorts(easytier.EffectiveGroupOf(easytier.Device{IsAdmin: isAdmin, Group: group}))
+	return setting.VirtualIP, easytier.PortsString(effTCP), easytier.PortsString(effUDP)
+}
+
 func (s *Service) SubscribeConfig(token, queryPeer, reqHost, format string) (string, int) {
 	device, err := s.deviceDao.GetBySubscribeToken(token)
 	if err != nil {
@@ -125,7 +141,8 @@ func (s *Service) SubscribeConfig(token, queryPeer, reqHost, format string) (str
 	prefix := subnet[strings.LastIndex(subnet, "/")+1:]
 	if format == "easytier" {
 		// EasyTier 专用客户端（v2rayE）订阅格式：base64 编码的一行 easytier:// 分享 URI
-		uri := easytier.RenderEasytierShareURIEx(secret, peerHost, setting.ListenPort, setting.NetworkName, device.VirtualIP+"/"+prefix, device.Name, device.Name, easytier.EffectiveGroupOf(easytier.Device{IsAdmin: device.IsAdmin, Group: device.Group}) == easytier.GroupProxy)
+		hubIP, tcpPorts, udpPorts := s.deviceServerInfo(setting, device.IsAdmin, device.Group)
+		uri := easytier.RenderEasytierShareURIEx2(secret, peerHost, setting.ListenPort, setting.NetworkName, device.VirtualIP+"/"+prefix, device.Name, device.Name, easytier.EffectiveGroupOf(easytier.Device{IsAdmin: device.IsAdmin, Group: device.Group}) == easytier.GroupProxy, hubIP, tcpPorts, udpPorts)
 		return base64.StdEncoding.EncodeToString([]byte(uri + "\n")), 200
 	}
 	if format == "v2ray" {
@@ -310,7 +327,8 @@ func (s *Service) GroupSubscribeConfig(token, queryPeer, reqHost, format string)
 				logger.Logger.Errorf("组订阅下发读取设备密钥失败, err: %v", serr)
 				return "", 500
 			}
-			uri = easytier.RenderEasytierShareURIEx(devSecret, peerHost, setting.ListenPort, setting.NetworkName, d.VirtualIP+"/"+prefix, d.Name, remark, easytier.EffectiveGroupOf(easytier.Device{IsAdmin: d.IsAdmin, Group: d.Group}) == easytier.GroupProxy)
+			hubIP, tcpPorts, udpPorts := s.deviceServerInfo(setting, d.IsAdmin, d.Group)
+			uri = easytier.RenderEasytierShareURIEx2(devSecret, peerHost, setting.ListenPort, setting.NetworkName, d.VirtualIP+"/"+prefix, d.Name, remark, easytier.EffectiveGroupOf(easytier.Device{IsAdmin: d.IsAdmin, Group: d.Group}) == easytier.GroupProxy, hubIP, tcpPorts, udpPorts)
 			err = nil
 		}
 		if err != nil {
