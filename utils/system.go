@@ -842,23 +842,28 @@ func NetStatus() (float64, float64) {
 	return totalUplinkKBps, totalDownlinkKBps
 }
 
+// diskUsageOf 获取 path 所在挂载点的磁盘用量；挂载点探测失败时回退根目录
+// （容器内 disk.Partitions 常为空，探测不到工作区挂载点时用 / 兜底）
+func diskUsageOf(path string) (*disk.UsageStat, bool) {
+	mountPoint := findMountPoint(path)
+	if mountPoint == "" {
+		mountPoint = "/"
+	}
+	usage, err := disk.Usage(mountPoint)
+	if err != nil {
+		return nil, false
+	}
+	return usage, true
+}
+
 // DiskUsage 获取当前分区磁盘使用率
 func DiskUsage() float64 {
-	// 获取当前目录
 	currentDir, err := os.Getwd()
 	if err != nil {
 		return 0
 	}
-
-	// 获取当前目录所在的挂载点
-	mountPoint := findMountPoint(currentDir)
-	if mountPoint == "" {
-		return 0
-	}
-
-	// 获取挂载点的磁盘使用情况
-	usage, err := disk.Usage(mountPoint)
-	if err != nil {
+	usage, ok := diskUsageOf(currentDir)
+	if !ok {
 		return 0
 	}
 	return usage.UsedPercent
@@ -907,12 +912,8 @@ func DiskUsageBytes() (used, total uint64) {
 	if err != nil {
 		return 0, 0
 	}
-	mountPoint := findMountPoint(currentDir)
-	if mountPoint == "" {
-		return 0, 0
-	}
-	usage, err := disk.Usage(mountPoint)
-	if err != nil {
+	usage, ok := diskUsageOf(currentDir)
+	if !ok {
 		return 0, 0
 	}
 	return usage.Used, usage.Total
