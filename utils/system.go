@@ -873,6 +873,51 @@ func LoadAvg() (load1, load5, load15 float64) {
 	return avg.Load1, avg.Load5, avg.Load15
 }
 
+// HostMemoryBytes 获取宿主机内存已用/总量（字节），读取失败返回 0,0。
+// 容器内 mem.VirtualMemory 读到的是宿主机视图，此处即按宿主机口径采集。
+func HostMemoryBytes() (used, total uint64) {
+	vmStat, err := mem.VirtualMemory()
+	if err != nil {
+		return 0, 0
+	}
+	return vmStat.Used, vmStat.Total
+}
+
+// HostSwapBytes 获取宿主机 Swap 已用/总量（字节），读取失败返回 0,0。
+func HostSwapBytes() (used, total uint64) {
+	swap, err := mem.SwapMemory()
+	if err != nil {
+		return 0, 0
+	}
+	return swap.Used, swap.Total
+}
+
+// HostCpuCores 获取宿主机逻辑核数，取不到返回 0。容器内 /proc/cpuinfo 仍为整机视图。
+func HostCpuCores() int {
+	n, err := cpu.Counts(false)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// DiskUsageBytes 获取当前目录挂载点磁盘已用/总量（字节），失败返回 0,0。
+func DiskUsageBytes() (used, total uint64) {
+	currentDir, err := os.Getwd()
+	if err != nil {
+		return 0, 0
+	}
+	mountPoint := findMountPoint(currentDir)
+	if mountPoint == "" {
+		return 0, 0
+	}
+	usage, err := disk.Usage(mountPoint)
+	if err != nil {
+		return 0, 0
+	}
+	return usage.Used, usage.Total
+}
+
 // SwapUsage 获取宿主机 Swap 使用率（%），读取失败返回 0
 func SwapUsage() float64 {
 	swap, err := mem.SwapMemory()

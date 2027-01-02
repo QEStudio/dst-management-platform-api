@@ -24,6 +24,11 @@ type ContainerSample struct {
 	SwapUsedBytes    uint64
 	SwapLimitBytes   uint64 // 0 表示无上限
 	SwapPercent      float64
+	// 容器磁盘 IO 累计字节（cgroup io.stat / blkio），供调用方按采样间隔算速率；
+	// IOAvailable 为 false 表示 io 控制器不可用（无 io.stat 或未启用）
+	IOReadBytes  uint64
+	IOWriteBytes uint64
+	IOAvailable  bool
 }
 
 type cgroupRaw struct {
@@ -33,6 +38,9 @@ type cgroupRaw struct {
 	memLimitBytes  uint64 // 0 表示无上限
 	swapUsedBytes  uint64
 	swapLimitBytes uint64 // 0 表示无上限
+	ioReadBytes    uint64
+	ioWriteBytes   uint64
+	ioAvailable    bool
 }
 
 var (
@@ -131,6 +139,21 @@ func readCgroupV2(root string) (cgroupRaw, bool) {
 		}
 	}
 
+	// io.stat 每行一个设备："8:0 rbytes=.. wbytes=.. rios=.. wios=.. ..."，汇总所有设备
+	if data, err := os.ReadFile(filepath.Join(root, "io.stat")); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			for _, field := range strings.Fields(line) {
+				if n, err := strconv.ParseUint(strings.TrimPrefix(field, "rbytes="), 10, 64); strings.HasPrefix(field, "rbytes=") && err == nil {
+					raw.ioReadBytes += n
+					raw.ioAvailable = true
+				} else if n, err := strconv.ParseUint(strings.TrimPrefix(field, "wbytes="), 10, 64); strings.HasPrefix(field, "wbytes=") && err == nil {
+					raw.ioWriteBytes += n
+					raw.ioAvailable = true
+				}
+			}
+		}
+	}
+
 	if data, err := os.ReadFile(filepath.Join(root, "cpu.max")); err == nil {
 		fields := strings.Fields(string(data))
 		if len(fields) == 2 && fields[0] != "max" {
@@ -170,6 +193,28 @@ func readCgroupV1(root string) (cgroupRaw, bool) {
 
 	if v, exists := readUintFile(filepath.Join(root, "cpuacct", "cpuacct.usage")); exists {
 		raw.cpuUsageUsec = v / 1000 // 纳秒转微秒，与 v2 usage_usec 对齐
+	}
+
+	// blkio v1：blkio.throttle.io_service_bytes 每行 "MAJ:MIN Read|Write|Total 字节数"
+	if data, err := os.ReadFile(filepath.Join(root, "blkio", "blkio.throttle.io_service_bytes")); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 3 {
+				continue
+			}
+			n, err := strconv.ParseUint(fields[2], 10, 64)
+			if err != nil {
+				continue
+			}
+			switch fields[1] {
+			case "Read":
+				raw.ioReadBytes += n
+				raw.ioAvailable = true
+			case "Write":
+				raw.ioWriteBytes += n
+				raw.ioAvailable = true
+			}
+		}
 	}
 
 	quota, qok := readIntFile(filepath.Join(root, "cpu", "cpu.cfs_quota_us"))
@@ -233,6 +278,36 @@ func percentOf(part, total uint64) float64 {
 	return float64(part) / float64(total) * 100
 }
 
+var (
+	containerIOMu   sync.Mutex
+	lastIOReadBytes uint64
+	lastIOWriteBytes uint64
+	lastIOTime      time.Time
+	lastIOInit      bool
+)
+
+// ContainerDiskIOStatus 由相邻两次容器采样推导磁盘读写速率（KB/s）。
+// 容器 IO 不可用（未在容器中或 io 控制器未启用）时 ok 为 false，调用方回退宿主机口径。
+func ContainerDiskIOStatus(sample ContainerSample) (readKBps, writeKBps float64, ok bool) {
+	if !sample.Available || !sample.IOAvailable {
+		return 0, 0, false
+	}
+	now := time.Now()
+	containerIOMu.Lock()
+	defer containerIOMu.Unlock()
+	if lastIOInit && now.After(lastIOTime) && sample.IOReadBytes >= lastIOReadBytes && sample.IOWriteBytes >= lastIOWriteBytes {
+		if windowSec := now.Sub(lastIOTime).Seconds(); windowSec > 0 {
+			readKBps = float64(sample.IOReadBytes-lastIOReadBytes) / 1024 / windowSec
+			writeKBps = float64(sample.IOWriteBytes-lastIOWriteBytes) / 1024 / windowSec
+		}
+	}
+	lastIOReadBytes = sample.IOReadBytes
+	lastIOWriteBytes = sample.IOWriteBytes
+	lastIOTime = now
+	lastIOInit = true
+	return readKBps, writeKBps, true
+}
+
 // ContainerSampleNow 采集当前容器的一次资源快照（含相对上次调用的 CPU 使用率）。
 // 未在容器中或 cgroup 不可读时 Available 为 false。
 func ContainerSampleNow() ContainerSample {
@@ -255,6 +330,9 @@ func ContainerSampleNow() ContainerSample {
 		MemoryLimitBytes: raw.memLimitBytes,
 		SwapUsedBytes:    raw.swapUsedBytes,
 		SwapLimitBytes:   raw.swapLimitBytes,
+		IOReadBytes:      raw.ioReadBytes,
+		IOWriteBytes:     raw.ioWriteBytes,
+		IOAvailable:      raw.ioAvailable,
 	}
 
 	denom := raw.cpuQuotaCores

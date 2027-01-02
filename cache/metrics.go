@@ -28,6 +28,20 @@ type SysMetrics struct {
 	ContainerMemLimit  uint64  `json:"containerMemLimit"` // 0 = 无上限
 	ContainerSwap      float64 `json:"containerSwap"`     // % of swap limit
 	ContainerSwapUsed  uint64  `json:"containerSwapUsed"`
+
+	// 宿主机容量（字节）与逻辑核数，供监控页在当前值里展示绝对量而非仅百分比
+	HostMemUsed  uint64 `json:"hostMemUsed"`
+	HostMemTotal uint64 `json:"hostMemTotal"`
+	HostSwapUsed  uint64 `json:"hostSwapUsed"`
+	HostSwapTotal uint64 `json:"hostSwapTotal"`
+	HostCpuCores  int    `json:"hostCpuCores"`
+	DiskUsedBytes  uint64 `json:"diskUsed"`
+	DiskTotalBytes uint64 `json:"diskTotal"`
+
+	// 容器磁盘 IO 速率（KB/s，cgroup io 口径，与上次采样的增量平均值）
+	ContainerDiskReadRate  float64 `json:"containerDiskReadRate"`
+	ContainerDiskWriteRate float64 `json:"containerDiskWriteRate"`
+	ContainerIOAvailable   bool    `json:"containerIOAvailable"`
 }
 
 // WorldMetricsData 世界监控数据

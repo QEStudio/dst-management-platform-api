@@ -160,6 +160,10 @@ func SystemMetricsGet(maxHour int) {
 	load1, load5, load15 := utils.LoadAvg()
 	diskRead, diskWrite := utils.DiskIOStatus()
 	container := utils.ContainerSampleNow()
+	contIORead, contIOWrite, contIOAvailable := utils.ContainerDiskIOStatus(container)
+	hostMemUsed, hostMemTotal := utils.HostMemoryBytes()
+	hostSwapUsed, hostSwapTotal := utils.HostSwapBytes()
+	diskUsed, diskTotal := utils.DiskUsageBytes()
 	sysMetrics := cache.SysMetrics{
 		Timestamp:   utils.GetTimestamp(),
 		Cpu:         utils.CpuUsage(),
@@ -184,6 +188,18 @@ func SystemMetricsGet(maxHour int) {
 		ContainerMemLimit:  container.MemoryLimitBytes,
 		ContainerSwap:      container.SwapPercent,
 		ContainerSwapUsed:  container.SwapUsedBytes,
+
+		HostMemUsed:  hostMemUsed,
+		HostMemTotal: hostMemTotal,
+		HostSwapUsed:  hostSwapUsed,
+		HostSwapTotal: hostSwapTotal,
+		HostCpuCores:  utils.HostCpuCores(),
+		DiskUsedBytes:  diskUsed,
+		DiskTotalBytes: diskTotal,
+
+		ContainerDiskReadRate:  contIORead,
+		ContainerDiskWriteRate: contIOWrite,
+		ContainerIOAvailable:   contIOAvailable,
 	}
 
 	cache.SystemMetricsMutex.Lock()
