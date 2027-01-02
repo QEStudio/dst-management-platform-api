@@ -111,7 +111,7 @@ func (s *Service) SubscribeConfig(token, queryPeer, reqHost, format string) (str
 	if !ok {
 		return "", 500
 	}
-	peerHost := PeerHostFrom(queryPeer, reqHost, setting.PublicHost)
+	peerHost := s.resolvePeerHost(queryPeer, reqHost, setting.PublicHost)
 	// 每台设备下发自己的接入密钥（不是全网共享密钥）：吊销/轮换单台设备不影响其他订阅行
 	secret, err := s.ensureDeviceSecret(device)
 	if err != nil {
@@ -276,7 +276,7 @@ func (s *Service) GroupSubscribeConfig(token, queryPeer, reqHost, format string)
 	if !ok {
 		return "", 500
 	}
-	peerHost := PeerHostFrom(queryPeer, reqHost, setting.PublicHost)
+	peerHost := s.resolvePeerHost(queryPeer, reqHost, setting.PublicHost)
 	wgMode := format == "v2ray" || format == "plain"
 	if wgMode && !setting.WgEnabled {
 		return "", 403

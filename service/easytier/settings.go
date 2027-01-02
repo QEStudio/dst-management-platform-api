@@ -59,11 +59,12 @@ type SettingsView struct {
 	AdminJoinFile          string `json:"adminJoinFile"`        // 管理员接入信息文件（数据目录 easytier/admin-join.txt）
 	ListenPortEnvDefault   int    `json:"listenPortEnvDefault"` // 环境 SERVER_PORT 派生的初值（面板里存过的 listenPort 优先于它）
 	ServerPortEnv          int    `json:"serverPortEnv"`        // 当前进程环境变量 SERVER_PORT 的值（未设置/不合法为 0），自动模式以它为准
+	DetectedPublicIP       string `json:"detectedPublicIP"`     // 自动识别的公网出口 IP（公网地址未设置且请求 Host 非公网时的兜底；识别中/失败为空）
 	EffectiveWgPort        int    `json:"effectiveWgPort"`      // 门户实际监听 UDP 端口（未启用为 0；存的 wgPort=0 时为 listenPort+1）
 }
 
 func (s *Service) toView(setting *models.EasytierSetting) SettingsView {
-	view := SettingsView{EasytierSetting: *setting, NoTun: true, MgmtPort: s.mgmtPort, RuntimeDir: s.mgr.RuntimeDir(), AdminJoinFile: s.mgr.AdminJoinFile(), ListenPortEnvDefault: easytier.DefaultListenPortFromEnv(), ServerPortEnv: easytier.ListenPortFromEnv(), EffectiveWgPort: wgPortOf(setting)}
+	view := SettingsView{EasytierSetting: *setting, NoTun: true, MgmtPort: s.mgmtPort, RuntimeDir: s.mgr.RuntimeDir(), AdminJoinFile: s.mgr.AdminJoinFile(), ListenPortEnvDefault: easytier.DefaultListenPortFromEnv(), ServerPortEnv: easytier.ListenPortFromEnv(), EffectiveWgPort: wgPortOf(setting), DetectedPublicIP: s.detectPublicIP(false)}
 	if subnet, err := subnetOfSetting(setting); err == nil {
 		view.VirtualSubnet = subnet
 		view.VirtualCapacity = easytier.AddressCapacity(setting.VirtualPrefixLen)

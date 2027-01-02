@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"dst-management-platform-api/constant"
 	"dst-management-platform-api/database/dao"
@@ -32,6 +33,12 @@ type Service struct {
 	subMu   sync.Mutex // 同端口订阅服务状态锁
 	subSrv  *http.Server
 	subPort int // 同端口订阅服务当前 TCP 端口，0 表示未另起监听（走面板主端口）
+
+	pubIPMu         sync.Mutex // 公网 IP 自动识别缓存锁
+	pubIP           string     // 最近一次识别到的公网出口 IP（空=尚未识别到）
+	pubIPUntil      time.Time  // pubIP 有效期（成功后 30 分钟）
+	pubIPFailUntil  time.Time  // 识别失败后的冷却期（2 分钟内不再重复查外网）
+	pubIPRefreshing bool       // 是否已有识别在进行中（防并发重复查外网）
 }
 
 // New 创建 Service（Manager 内部构造，运行时目录由 run.go 按 dbpath 传入）

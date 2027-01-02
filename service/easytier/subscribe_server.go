@@ -3,6 +3,7 @@ package easytier
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -18,22 +19,157 @@ import (
 // 对公网只需转发这一个端口号（TCP+UDP），面板 HTTP 端口可以只留在内网。
 // 接入端口与面板端口同号时（默认 SERVER_PORT 派生）由面板主服务直接下发，不另起监听。
 
-// PeerHostFrom 解析订阅下发时玩家拨入 Hub 的主机名：优先 ?peer=，其次设置里的
-// 公网地址（PublicHost，玩家经内网/转发拉订阅时请求 Host 不是公网地址），最后取
-// 请求 Host 的主机名。返回值可直接拼进 udp:// URI（IPv6 字面量会自动补中括号）。
+// PeerHostFrom 解析订阅下发时玩家拨入 Hub 的主机名（不走自动识别的一级，
+// 自动识别由 Service.resolvePeerHost 注入）：优先 ?peer=，其次设置里的公网
+// 地址（PublicHost），再次请求 Host（公网形态），最后请求 Host 原样兜底。
+// 返回值可直接拼进 udp:// URI（IPv6 字面量会自动补中括号）。
 // 公网地址按“只填主机不带端口”保存，解析时若带端口会被剥掉（端口恒用接入端口）。
 func PeerHostFrom(queryPeer, reqHost, settingHost string) string {
-	peer := strings.TrimSpace(queryPeer)
-	if peer == "" {
-		peer = stripHostPort(settingHost)
+	return pickPeerHost(queryPeer, reqHost, settingHost, "")
+}
+
+// pickPeerHost 拨入主机解析（纯函数）：?peer= > 设置的公网地址 > 请求 Host（公网形态）
+// > 自动识别的公网出口 IP（detectedIP）> 请求 Host 原样兜底。
+func pickPeerHost(queryPeer, reqHost, settingHost, detectedIP string) string {
+	if peer := strings.TrimSpace(queryPeer); peer != "" {
+		return bracketPeerHost(peer)
 	}
-	if peer == "" {
-		peer = stripHostPort(reqHost)
+	if peer := stripHostPort(settingHost); peer != "" {
+		return bracketPeerHost(peer)
 	}
+	host := stripHostPort(reqHost)
+	if host != "" && !isNonPublicHost(host) {
+		return bracketPeerHost(host)
+	}
+	if ip := stripHostPort(detectedIP); ip != "" {
+		return bracketPeerHost(ip)
+	}
+	return bracketPeerHost(host)
+}
+
+func bracketPeerHost(peer string) string {
 	if strings.Contains(peer, ":") && !strings.HasPrefix(peer, "[") {
-		peer = "[" + peer + "]" // IPv6 字面量进 URI 需中括号
+		return "[" + peer + "]" // IPv6 字面量进 URI 需中括号
 	}
 	return peer
+}
+
+// isNonPublicHost 判断主机名是否不像公网地址：localhost 或回环/私有/链路本地/未指定 IP。
+// 域名（非 IP 字面量）一律视为公网形态（面板本来就用公网域名打开时，Host 即正确拨入地址）。
+func isNonPublicHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+}
+
+// resolvePeerHost service 侧解析：仅当会落到自动识别分支时才（阻塞地）查外网识别公网 IP，
+// 其余情况零网络开销。识别结果带缓存（成功 30 分钟、失败冷却 2 分钟）。
+func (s *Service) resolvePeerHost(queryPeer, reqHost, settingHost string) string {
+	detectedIP := ""
+	if strings.TrimSpace(queryPeer) == "" && strings.TrimSpace(settingHost) == "" {
+		if host := stripHostPort(reqHost); host == "" || isNonPublicHost(host) {
+			detectedIP = s.detectPublicIP(true)
+		}
+	}
+	return pickPeerHost(queryPeer, reqHost, settingHost, detectedIP)
+}
+
+// publicIPEndpoints 公网出口 IP 查询端点（返回纯文本 IP；任一成功即可）。
+var publicIPEndpoints = []string{
+	"https://api.ipify.org",
+	"https://api64.ipify.org",
+	"https://ifconfig.me/ip",
+	"https://icanhazip.com",
+}
+
+// detectPublicIP 取缓存的公网出口 IP；过期时按 blocking 决定同步识别还是后台刷新后返回旧值。
+// 面板部署在 NAT 后时识别到的是出口公网 IP，接入端口需平台把同一端口映射到该 IP 才可达。
+func (s *Service) detectPublicIP(blocking bool) string {
+	s.pubIPMu.Lock()
+	now := time.Now()
+	if s.pubIP != "" && now.Before(s.pubIPUntil) {
+		ip := s.pubIP
+		s.pubIPMu.Unlock()
+		return ip
+	}
+	if now.Before(s.pubIPFailUntil) {
+		ip := s.pubIP
+		s.pubIPMu.Unlock()
+		return ip
+	}
+	if s.pubIPRefreshing {
+		ip := s.pubIP
+		s.pubIPMu.Unlock()
+		if !blocking {
+			return ip
+		}
+		for i := 0; i < 30; i++ { // 已有别人在识别：短暂等候其结果（最多约 3 秒），超时返回旧值
+			time.Sleep(100 * time.Millisecond)
+			s.pubIPMu.Lock()
+			ip = s.pubIP
+			fresh := ip != "" && time.Now().Before(s.pubIPUntil)
+			s.pubIPMu.Unlock()
+			if fresh {
+				return ip
+			}
+		}
+		return ip
+	}
+	s.pubIPRefreshing = true
+	s.pubIPMu.Unlock()
+	if !blocking {
+		go func() { s.storePublicIP(s.fetchPublicIP()) }()
+		s.pubIPMu.Lock()
+		ip := s.pubIP
+		s.pubIPMu.Unlock()
+		return ip
+	}
+	ip := s.fetchPublicIP()
+	s.storePublicIP(ip)
+	if ip != "" {
+		return ip
+	}
+	s.pubIPMu.Lock()
+	defer s.pubIPMu.Unlock()
+	return s.pubIP
+}
+
+func (s *Service) storePublicIP(ip string) {
+	s.pubIPMu.Lock()
+	defer s.pubIPMu.Unlock()
+	s.pubIPRefreshing = false
+	now := time.Now()
+	if ip != "" {
+		s.pubIP = ip
+		s.pubIPUntil = now.Add(30 * time.Minute)
+		s.pubIPFailUntil = time.Time{}
+	} else {
+		s.pubIPFailUntil = now.Add(2 * time.Minute)
+	}
+}
+
+func (s *Service) fetchPublicIP() string {
+	client := &http.Client{Timeout: 2 * time.Second}
+	for _, url := range publicIPEndpoints {
+		resp, err := client.Get(url) //nolint:bodyclose
+		if err != nil {
+			continue
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+		resp.Body.Close()
+		if err != nil {
+			continue
+		}
+		if ip := net.ParseIP(strings.TrimSpace(string(body))); ip != nil {
+			return ip.String()
+		}
+	}
+	return ""
 }
 
 // stripHostPort 去掉 host:port 的端口部分；裸 IPv6 / 已带中括号的按字面量返回（去括号，出口统一补）
