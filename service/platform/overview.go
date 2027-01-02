@@ -4,6 +4,7 @@ import (
 	"dst-management-platform-api/cache"
 	"dst-management-platform-api/constant"
 	"dst-management-platform-api/logger"
+	"dst-management-platform-api/scheduler"
 	"dst-management-platform-api/service"
 	"dst-management-platform-api/utils"
 	"runtime"
@@ -61,7 +62,7 @@ func (s *Service) Overview() service.Result {
 	// 1小时cpu内存网络最大值
 	cache.SystemMetricsMutex.RLock()
 	systemMetricsLength := len(cache.SystemMetrics)
-	reqLength := 60
+	reqLength := 3600 / scheduler.SystemMetricsGetInInterval
 	var systemMetricsData []cache.SysMetrics
 	if systemMetricsLength > reqLength {
 		systemMetricsData = cache.SystemMetrics[systemMetricsLength-reqLength:]
@@ -172,9 +173,9 @@ func (s *Service) OSInfoGet() service.Result {
 func (s *Service) Metrics(timeRange int) service.Result {
 	cache.SystemMetricsMutex.RLock()
 	systemMetricsLength := len(cache.SystemMetrics)
-	reqLength := timeRange * 60
+	reqLength := timeRange * 3600 / scheduler.SystemMetricsGetInInterval
 	if reqLength <= 0 {
-		reqLength = 60 // 默认1小时
+		reqLength = 3600 / scheduler.SystemMetricsGetInInterval // 默认1小时
 	}
 
 	var result service.Result

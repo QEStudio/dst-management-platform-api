@@ -13,7 +13,7 @@ import (
 var Jobs []JobConfig
 
 const (
-	SystemMetricsGetInInterval      = 1 // 1分钟
+	SystemMetricsGetInInterval      = 10 // 10秒（细采样让监控曲线平滑可读，保留时长按 SysMetricsSetting 小时折算样本数）
 	RoomMetricsGetInInterval        = 1 // 1分钟
 	InternetIPUpdateInterval        = 6 // 6小时
 	ModDownloadCleanInterval        = 1 // 1分钟
@@ -53,7 +53,7 @@ func initJobs() {
 			Name:     "systemMetricsGet",
 			Func:     SystemMetricsGet,
 			Args:     []any{globalSetting.SysMetricsSetting},
-			TimeType: MinuteType,
+			TimeType: SecondType,
 			Interval: SystemMetricsGetInInterval,
 			DayAt:    "",
 		})

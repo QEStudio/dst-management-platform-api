@@ -104,7 +104,7 @@ func (s *Service) GlobalSettingsPost(actor service.Actor, reqForm models.GlobalS
 				Name:     "systemMetricsGet",
 				Func:     scheduler.SystemMetricsGet,
 				Args:     []any{reqForm.SysMetricsSetting},
-				TimeType: scheduler.MinuteType,
+				TimeType: scheduler.SecondType,
 				Interval: scheduler.SystemMetricsGetInInterval,
 				DayAt:    "",
 			})

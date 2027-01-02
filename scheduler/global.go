@@ -204,7 +204,12 @@ func SystemMetricsGet(maxHour int) {
 
 	cache.SystemMetricsMutex.Lock()
 
-	if len(cache.SystemMetrics) > maxHour*60 {
+	if len(cache.SystemMetrics) == 0 {
+		// 首样本的网络速率为启动瞬时窗口测得，不具代表性，置零避免图表假尖峰
+		sysMetrics.NetUplink = 0
+		sysMetrics.NetDownlink = 0
+	}
+	if maxSamples := maxHour * 3600 / SystemMetricsGetInInterval; maxSamples > 0 && len(cache.SystemMetrics) > maxSamples {
 		cache.SystemMetrics = cache.SystemMetrics[1:]
 	}
 	cache.SystemMetrics = append(cache.SystemMetrics, sysMetrics)
