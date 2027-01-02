@@ -97,9 +97,9 @@ func (s *Service) newSubscribeToken() (string, error) {
 // SubscribeConfig 按令牌下发设备接入配置（公开接口，无登录）：
 // format=easytier 下发 easytier:// 订阅行（base64），format=wg 下发标准 WireGuard .conf
 // （门户未开启时 403），format=v2ray 下发 v2rayN 订阅行，其余一律下发 easytier client.toml。
-// peerHost 为玩家拨入 Hub 的主机（调用方以 ?peer= 或请求 Host 传入）。
+// queryPeer/reqHost 为玩家拨入 Hub 主机的两个来源（?peer= 参数与请求 Host），service 内按 ?peer= > 设置的公网地址 > Host 解析。
 // 返回的第二个值是 HTTP 状态：404 令牌不存在、403 设备已禁用/门户未开启、500 服务端问题。
-func (s *Service) SubscribeConfig(token, peerHost, format string) (string, int) {
+func (s *Service) SubscribeConfig(token, queryPeer, reqHost, format string) (string, int) {
 	device, err := s.deviceDao.GetBySubscribeToken(token)
 	if err != nil {
 		return "", 404
@@ -111,6 +111,7 @@ func (s *Service) SubscribeConfig(token, peerHost, format string) (string, int) 
 	if !ok {
 		return "", 500
 	}
+	peerHost := PeerHostFrom(queryPeer, reqHost, setting.PublicHost)
 	// 每台设备下发自己的接入密钥（不是全网共享密钥）：吊销/轮换单台设备不影响其他订阅行
 	secret, err := s.ensureDeviceSecret(device)
 	if err != nil {
@@ -266,7 +267,7 @@ func (s *Service) newGroupSubscribeToken() (string, error) {
 // 默认（及 format=easytier）下发本组 EasyTier 客户端订阅：组内每台启用设备一行
 // easytier://，整体 base64 编码；format=v2ray 下发 wireguard:// 行订阅（门户未开启 403），
 // format=plain 返回 wireguard:// 逐行明文。令牌无效/组内无启用设备 404。
-func (s *Service) GroupSubscribeConfig(token, peerHost, format string) (string, int) {
+func (s *Service) GroupSubscribeConfig(token, queryPeer, reqHost, format string) (string, int) {
 	group, err := s.groupDao.GetBySubscribeToken(token)
 	if err != nil {
 		return "", 404
@@ -275,6 +276,7 @@ func (s *Service) GroupSubscribeConfig(token, peerHost, format string) (string, 
 	if !ok {
 		return "", 500
 	}
+	peerHost := PeerHostFrom(queryPeer, reqHost, setting.PublicHost)
 	wgMode := format == "v2ray" || format == "plain"
 	if wgMode && !setting.WgEnabled {
 		return "", 403

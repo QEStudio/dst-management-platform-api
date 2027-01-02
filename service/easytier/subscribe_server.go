@@ -18,20 +18,31 @@ import (
 // 对公网只需转发这一个端口号（TCP+UDP），面板 HTTP 端口可以只留在内网。
 // 接入端口与面板端口同号时（默认 SERVER_PORT 派生）由面板主服务直接下发，不另起监听。
 
-// PeerHostFrom 解析订阅下发时玩家拨入 Hub 的主机名：优先 ?peer=，未传取请求 Host。
-// 返回值可直接拼进 udp:// URI（IPv6 字面量会自动补中括号）。
-func PeerHostFrom(queryPeer, reqHost string) string {
+// PeerHostFrom 解析订阅下发时玩家拨入 Hub 的主机名：优先 ?peer=，其次设置里的
+// 公网地址（PublicHost，玩家经内网/转发拉订阅时请求 Host 不是公网地址），最后取
+// 请求 Host 的主机名。返回值可直接拼进 udp:// URI（IPv6 字面量会自动补中括号）。
+// 公网地址按“只填主机不带端口”保存，解析时若带端口会被剥掉（端口恒用接入端口）。
+func PeerHostFrom(queryPeer, reqHost, settingHost string) string {
 	peer := strings.TrimSpace(queryPeer)
 	if peer == "" {
-		peer = reqHost
-		if host, _, err := net.SplitHostPort(peer); err == nil {
-			peer = host
-		}
+		peer = stripHostPort(settingHost)
+	}
+	if peer == "" {
+		peer = stripHostPort(reqHost)
 	}
 	if strings.Contains(peer, ":") && !strings.HasPrefix(peer, "[") {
 		peer = "[" + peer + "]" // IPv6 字面量进 URI 需中括号
 	}
 	return peer
+}
+
+// stripHostPort 去掉 host:port 的端口部分；裸 IPv6 / 已带中括号的按字面量返回（去括号，出口统一补）
+func stripHostPort(host string) string {
+	host = strings.TrimSpace(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return strings.Trim(host, "[]")
 }
 
 // SubscribePort 同端口订阅服务当前监听的 TCP 端口；0 表示走面板主端口（同号或未启用）。
@@ -108,7 +119,7 @@ func (s *Service) serveSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	base := "/" + constant.ApiVersion + "/easytier/"
-	peer := PeerHostFrom(r.URL.Query().Get("peer"), r.Host)
+	queryPeer := r.URL.Query().Get("peer")
 	format := r.URL.Query().Get("format")
 	var text string
 	var status int
@@ -120,7 +131,7 @@ func (s *Service) serveSubscribe(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		text, status = s.GroupSubscribeConfig(token, peer, format)
+		text, status = s.GroupSubscribeConfig(token, queryPeer, r.Host, format)
 		filename = "easytier-subscribe.txt"
 		if format == "v2ray" || format == "plain" {
 			filename = "v2ray-subscribe.txt"
@@ -131,7 +142,7 @@ func (s *Service) serveSubscribe(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		text, status = s.SubscribeConfig(token, peer, format)
+		text, status = s.SubscribeConfig(token, queryPeer, r.Host, format)
 		if format == "wg" {
 			filename = "client-wg.conf"
 		} else if format == "v2ray" {

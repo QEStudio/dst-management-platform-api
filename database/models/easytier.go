@@ -65,6 +65,9 @@ type EasytierSetting struct {
 	AdminUDPPorts string `gorm:"column:admin_udp_ports" json:"adminUdpPorts"` // 管理员网络组 UDP 放行（镜像）
 	CorePath      string `gorm:"column:core_path" json:"corePath"`            // 空则自动探测 easytier-core
 	RpcPortal     string `gorm:"column:rpc_portal;default:127.0.0.1:15888" json:"rpcPortal"`
+	// PublicHost 订阅下发时玩家拨入 Hub 的公网地址（IP 或域名，不带端口；端口恒用接入端口）。
+	// 空表示按请求解析（?peer= 优先，其次请求 Host）——玩家经内网/转发拉订阅时 Host 不是公网地址，设此项可强制下发公网地址。
+	PublicHost string `gorm:"column:public_host" json:"publicHost"`
 	// WireGuard 门户（可选，默认关）：标准 WG 客户端的具名接入入口，与 ET 隧道同为 private 网络，
 	// 只是换用 WireGuard 协议入网；不提供互联网出口。WgPort=0 表示接入端口+1（相邻号，仍是独立 UDP 监听）
 	WgEnabled bool      `gorm:"column:wg_enabled;default:false" json:"wgEnabled"`

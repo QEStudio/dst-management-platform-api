@@ -96,9 +96,8 @@ func (h *Handler) groupSubscribeLinkPost(c *gin.Context) {
 // groupSubscribeGet 组订阅公开下发（无登录，组令牌即凭证）：返回组内启用设备的
 // v2rayN 订阅内容（默认 base64 的 wireguard:// 行列表，?format=plain 为逐行明文）。
 func (h *Handler) groupSubscribeGet(c *gin.Context) {
-	peer := easytiersvc.PeerHostFrom(c.Query("peer"), c.Request.Host)
 	format := c.Query("format")
-	text, status := h.svc.GroupSubscribeConfig(c.Param("token"), peer, format)
+	text, status := h.svc.GroupSubscribeConfig(c.Param("token"), c.Query("peer"), c.Request.Host, format)
 	if status != 200 {
 		c.String(status, "组订阅链接无效或已失效")
 		return
@@ -113,11 +112,10 @@ func (h *Handler) groupSubscribeGet(c *gin.Context) {
 
 // subscribeGet 公开订阅下发（无登录，token 即凭证）：默认返回该设备的 client.toml，
 // ?format=wg 返回标准 WireGuard .conf（门户开启时），?format=v2ray 返回 v2rayN 订阅（base64 分享行）。
-// 拨入主机优先取 ?peer=，未传时用请求 Host 的主机名（玩家点链接时看到的正是面板地址）。
+// 拨入主机由 service 解析：?peer= > 设置的公网地址 > 请求 Host（经转发拉订阅时 Host 不是公网地址，靠中间项兜底）。
 func (h *Handler) subscribeGet(c *gin.Context) {
-	peer := easytiersvc.PeerHostFrom(c.Query("peer"), c.Request.Host)
 	format := c.Query("format")
-	text, status := h.svc.SubscribeConfig(c.Param("token"), peer, format)
+	text, status := h.svc.SubscribeConfig(c.Param("token"), c.Query("peer"), c.Request.Host, format)
 	if status != 200 {
 		c.String(status, "订阅链接无效或已失效")
 		return

@@ -113,7 +113,7 @@ func TestScaleHundredsOfClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content, code := svc.GroupSubscribeConfig(grp.SubscribeToken, "203.0.113.9", "easytier")
+	content, code := svc.GroupSubscribeConfig(grp.SubscribeToken, "203.0.113.9", "", "easytier")
 	if code != 200 {
 		t.Fatalf("group subscribe code = %d", code)
 	}

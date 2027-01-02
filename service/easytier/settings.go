@@ -33,6 +33,8 @@ type SettingsRequest struct {
 	AdminUDPPorts    string `json:"adminUdpPorts"` // 管理员网络组 UDP
 	CorePath         string `json:"corePath"`
 	RpcPortal        string `json:"rpcPortal"`
+	// PublicHost 订阅下发拨入公网地址（IP/域名，不带端口）；空字符串=清空（回落到请求 Host 解析）
+	PublicHost string `json:"publicHost"`
 	// WireGuard 门户（可选，默认关）：WgPort=0 表示接入端口+1。服务端私钥不经此接口保存（只存运行时 .wgkey）
 	WgEnabled bool `json:"wgEnabled"`
 	WgPort    int  `json:"wgPort"`
@@ -161,6 +163,11 @@ func (s *Service) SettingsUpdate(actor service.Actor, req SettingsRequest) servi
 	newSetting.AdminUDPPorts = easytier.PortsString(adminUDPPorts)
 	newSetting.CorePath = strings.TrimSpace(req.CorePath)
 	newSetting.RpcPortal = rpcPortal
+	publicHost := strings.TrimSpace(req.PublicHost)
+	if strings.Contains(publicHost, "://") || strings.ContainsAny(publicHost, "/ \t\r\n") {
+		return service.FailF(constant.CodeEasytierBadRequest, "公网地址不合法（只填 IP 或域名，不要带协议和端口）")
+	}
+	newSetting.PublicHost = publicHost
 	newSetting.WgEnabled = req.WgEnabled
 	newSetting.WgPort = req.WgPort
 
